@@ -1,0 +1,3 @@
+-keepattributes *Annotation*, InnerClasses, Signature
+-keep class com.lzu.vvsignin.data.network.model.** { *; }
+-keep class com.lzu.vvsignin.data.storage.** { *; }
