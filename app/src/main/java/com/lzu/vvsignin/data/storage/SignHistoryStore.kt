@@ -29,6 +29,8 @@ enum class SignLogStatus {
 data class SignHistoryEntry(
     val id: String = UUID.randomUUID().toString(),
     val timestampMillis: Long = System.currentTimeMillis(),
+    val accountId: String = "",
+    val accountName: String = "",
     val triggerSource: String,
     val status: SignLogStatus,
     val taskName: String = "",

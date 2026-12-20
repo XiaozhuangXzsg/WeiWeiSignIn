@@ -32,6 +32,7 @@ class AppContainer(application: Application) {
         locationResolver = locationResolver,
         photoProvider = photoLibrary,
         historySink = historyStore,
+        fdmApiFactory = { FdmApi() },
     )
 }
 
@@ -43,5 +44,6 @@ class VvApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
         container.localNotifier.ensureChannels()
+        container.scheduler.ensureDailyMaintenanceScheduled()
     }
 }

@@ -38,6 +38,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -46,11 +48,13 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -59,6 +63,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -87,6 +92,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -101,6 +107,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.lzu.vvsignin.BuildConfig
@@ -121,6 +128,10 @@ import com.lzu.vvsignin.ui.theme.SignErrorRed
 import com.lzu.vvsignin.ui.theme.SignSuccessGreen
 import com.lzu.vvsignin.ui.theme.SignWarnOrange
 import com.lzu.vvsignin.ui.theme.VesnaGold
+import com.lzu.vvsignin.scheduler.AlarmScheduler
+import com.lzu.vvsignin.widget.SignInWidgetUpdater
+import android.widget.Toast
+import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -157,6 +168,7 @@ fun inspectPermissions(context: Context): PermissionHealth {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
+    accounts: List<AuthSession>,
     session: AuthSession,
     settings: AppSettings,
     history: List<SignHistoryEntry>,
@@ -166,6 +178,9 @@ fun MainScreen(
     onRefreshPermissions: () -> Unit,
     onRefreshTasks: () -> Unit,
     onRunManualSignIn: () -> Unit,
+    onRunManualSignInAll: () -> Unit,
+    onCheckAccountHealth: () -> Unit,
+    onOpenAccountManager: () -> Unit,
     onOpenCasReauth: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onAddPhotos: (List<Uri>) -> Unit,
@@ -174,6 +189,7 @@ fun MainScreen(
     onCheckUpdates: () -> Unit,
     onDismissBannerNotice: () -> Unit,
     onOpenDisclaimer: () -> Unit,
+    onOpenTutorial: () -> Unit,
     onClearHistory: () -> Unit,
     onLogout: () -> Unit,
     onSnackbarShown: () -> Unit,
@@ -195,6 +211,10 @@ fun MainScreen(
             TopAppBar(
                 title = {
                     Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenAccountManager)
+                            .padding(end = 6.dp, top = 2.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -207,11 +227,19 @@ fun MainScreen(
                                 .border(1.5.dp, VesnaGold, CircleShape),
                         )
                         Column {
-                            Text("薇薇签到", fontWeight = FontWeight.Bold)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("薇薇签到", fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    Icons.Default.ExpandMore,
+                                    contentDescription = "切换或管理多账号",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                             val userDesc = buildString {
-                                if (session.studentName.isNotBlank()) append(session.studentName)
-                                else if (session.username.isNotBlank()) append(session.username)
-                                else append("兰大晚点名已授权")
+                                append(session.displayName)
+                                if (accounts.size > 1) append(" (共${accounts.size}号)")
                                 append(" · ")
                                 append(session.authMode.badge)
                             }
@@ -219,16 +247,21 @@ fun MainScreen(
                                 text = userDesc,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 },
                 actions = {
+                    IconButton(onClick = onOpenAccountManager) {
+                        Icon(Icons.Default.Group, contentDescription = "多账号管理")
+                    }
                     IconButton(onClick = onOpenDisclaimer) {
                         Icon(Icons.Default.Info, contentDescription = "关于与声明")
                     }
                     IconButton(onClick = { showLogoutDialog = true }) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "退出登录")
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "清空全部账号")
                     }
                 },
             )
@@ -264,6 +297,7 @@ fun MainScreen(
         ) {
             when (selectedTab) {
                 0 -> HomeTab(
+                    accounts = accounts,
                     session = session,
                     settings = settings,
                     uiState = uiState,
@@ -273,6 +307,9 @@ fun MainScreen(
                     onRefreshPermissions = onRefreshPermissions,
                     onRefreshTasks = onRefreshTasks,
                     onRunManualSignIn = onRunManualSignIn,
+                    onRunManualSignInAll = onRunManualSignInAll,
+                    onCheckAccountHealth = onCheckAccountHealth,
+                    onOpenAccountManager = onOpenAccountManager,
                     onOpenCasReauth = onOpenCasReauth,
                     onDismissBannerNotice = onDismissBannerNotice,
                 )
@@ -288,6 +325,7 @@ fun MainScreen(
                     onTestWebhook = onTestWebhook,
                     onCheckUpdates = onCheckUpdates,
                     onOpenDisclaimer = onOpenDisclaimer,
+                    onOpenTutorial = onOpenTutorial,
                 )
 
                 else -> HistoryTab(
@@ -321,6 +359,7 @@ fun MainScreen(
 @SuppressLint("BatteryLife")
 @Composable
 private fun HomeTab(
+    accounts: List<AuthSession>,
     session: AuthSession,
     settings: AppSettings,
     uiState: MainUiState,
@@ -330,12 +369,32 @@ private fun HomeTab(
     onRefreshPermissions: () -> Unit,
     onRefreshTasks: () -> Unit,
     onRunManualSignIn: () -> Unit,
+    onRunManualSignInAll: () -> Unit,
+    onCheckAccountHealth: () -> Unit,
+    onOpenAccountManager: () -> Unit,
     onOpenCasReauth: () -> Unit,
     onDismissBannerNotice: () -> Unit,
 ) {
     val context = LocalContext.current
     val romFamily = remember { RomCompatHelper.detectCurrentRom() }
     var showRomGuide by remember { mutableStateOf(false) }
+
+    // 仅在前台展示时每秒刷新一次倒计时（退至后台自动取消协程，0 耗电）
+    var remainingMs by remember(settings.autoEnabled, settings.scheduleHour, settings.scheduleMinute) {
+        mutableLongStateOf(
+            AlarmScheduler.computeCountdownMillis(settings.scheduleHour, settings.scheduleMinute, System.currentTimeMillis()),
+        )
+    }
+    LaunchedEffect(settings.autoEnabled, settings.scheduleHour, settings.scheduleMinute) {
+        while (settings.autoEnabled) {
+            remainingMs = AlarmScheduler.computeCountdownMillis(
+                settings.scheduleHour,
+                settings.scheduleMinute,
+                System.currentTimeMillis(),
+            )
+            delay(1_000L)
+        }
+    }
 
     val notifyPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -413,8 +472,30 @@ private fun HomeTab(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
+                            if (settings.autoEnabled) {
+                                Spacer(Modifier.height(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = "倒计时：${AlarmScheduler.formatCountdown(remainingMs)}",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            val enabledCount = accounts.count { it.autoEnabled }
                             Text(
-                                text = "平时 0 内存常驻 · 兜底双保险（+15m 闹钟 & WorkManager）",
+                                text = if (accounts.size > 1) {
+                                    "多账号串行托管：$enabledCount/${accounts.size} 个账号已启用 · 平时 0 占用"
+                                } else {
+                                    "平时 0 内存常驻 · 兜底双保险（+15m 闹钟 & WorkManager）"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
                             )
@@ -422,28 +503,72 @@ private fun HomeTab(
                         Switch(checked = settings.autoEnabled, onCheckedChange = onToggleAuto)
                     }
 
-                    if (session.authMode == AuthMode.CAS_WEB_ZERO_CONFLICT) {
+                    // 当前账号健康状态检测行（独立按账号记录）
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val healthTimeStr = remember(session.lastHealthCheckAt) {
+                            if (session.lastHealthCheckAt > 0L) {
+                                SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(session.lastHealthCheckAt))
+                            } else "未检测"
+                        }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Icon(
-                                    Icons.Default.VerifiedUser,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp),
+                            Icon(
+                                imageVector = if (session.lastHealthOk) Icons.Default.HealthAndSafety else Icons.Default.WarningAmber,
+                                contentDescription = null,
+                                tint = if (session.lastHealthOk) SignSuccessGreen else SignWarnOrange,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column {
+                                Text(
+                                    text = session.lastHealthSummary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (session.lastHealthOk) MaterialTheme.colorScheme.onPrimaryContainer else SignWarnOrange,
                                 )
                                 Text(
-                                    text = "零冲突 CAS 模式 · 不影响兰大 App",
+                                    text = "每日静默体检 · 上次：$healthTimeStr",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
                                 )
                             }
+                        }
+                        TextButton(
+                            onClick = onCheckAccountHealth,
+                            enabled = !uiState.isCheckingHealth,
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Text(
+                                text = if (uiState.isCheckingHealth) "检测中..." else "立即检测",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = onOpenAccountManager, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Icon(Icons.Default.Group, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "多账号隔离管理 (${accounts.size}个)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        if (session.authMode == AuthMode.CAS_WEB_ZERO_CONFLICT) {
                             TextButton(onClick = onOpenCasReauth, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                Text("刷新授权", style = MaterialTheme.typography.labelSmall)
+                                Text("刷新当前授权", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -622,8 +747,64 @@ private fun HomeTab(
                         } else {
                             Icon(Icons.Default.PlayArrow, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("立即检测 / 手动签到")
+                            Text(if (accounts.size > 1) "立即签到（当前账号）" else "立即检测 / 手动签到")
                         }
+                    }
+
+                    if (accounts.size > 1) {
+                        OutlinedButton(
+                            onClick = onRunManualSignInAll,
+                            enabled = !uiState.isRunningAction,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Default.Group, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("全部已启账号一键串行签到")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 桌面小组件一键添加卡片（1×1 / 高1宽2）
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, VesnaGold.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.Widgets, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("桌面签到小组件（0 耗电）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        text = "实时显示今日签到状态，支持桌面直接一键手动签到（1×1 未签点整卡直签；高 1 宽 2 带独立按钮）。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val ok = SignInWidgetUpdater.requestPinWidget(context, is2x1 = false)
+                                if (!ok) {
+                                    Toast.makeText(context, "请长按手机桌面空白处 → 添加插件 → 选择「薇薇签到 (1×1)」", Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("添加 1×1 小组件") }
+                        Button(
+                            onClick = {
+                                val ok = SignInWidgetUpdater.requestPinWidget(context, is2x1 = true)
+                                if (!ok) {
+                                    Toast.makeText(context, "请长按手机桌面空白处 → 添加插件 → 选择「薇薇签到 (高1宽2)」", Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("添加高1宽2") }
                     }
                 }
             }
@@ -708,6 +889,7 @@ private fun SettingsTab(
     onTestWebhook: (WebhookType, String) -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenDisclaimer: () -> Unit,
+    onOpenTutorial: () -> Unit,
 ) {
     val context = LocalContext.current
     var showTimeDialog by remember { mutableStateOf(false) }
@@ -1023,7 +1205,7 @@ private fun SettingsTab(
                         Text("版本更新与关于 · 兰大数学院 zza", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        text = "当前版本：v${BuildConfig.VERSION_NAME}（已开启 GitHub 静默检查更新与开发者公告推送）",
+                        text = "当前版本：v${BuildConfig.VERSION_NAME}（每天静默扫描 GitHub 新版本与公告，有更新立即推送）",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1041,6 +1223,14 @@ private fun SettingsTab(
                         ) { Text("查看软件声明") }
                     }
                     OutlinedButton(
+                        onClick = onOpenTutorial,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("重新查看新手上手教程")
+                    }
+                    OutlinedButton(
                         onClick = { openExternalUrl(context, BuildConfig.GITHUB_REPO_URL) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -1048,7 +1238,7 @@ private fun SettingsTab(
                         Spacer(Modifier.width(6.dp))
                         Text("薇薇签到 GitHub 仓库")
                         Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                     }
                     Button(
                         onClick = { openExternalUrl(context, BuildConfig.SCHEDULE_REPO_URL) },
@@ -1058,7 +1248,7 @@ private fun SettingsTab(
                         Spacer(Modifier.width(6.dp))
                         Text("推荐同作者课表软件：Schedule")
                         Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                     }
                 }
             }
@@ -1145,8 +1335,9 @@ private fun HistoryTab(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
+                                val accTag = if (entry.accountName.isNotBlank()) "[${entry.accountName}] " else ""
                                 Text(
-                                    text = "${entry.triggerSource} · ${entry.status.name}",
+                                    text = "$accTag${entry.triggerSource} · ${entry.status.name}",
                                     color = statusColor,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,

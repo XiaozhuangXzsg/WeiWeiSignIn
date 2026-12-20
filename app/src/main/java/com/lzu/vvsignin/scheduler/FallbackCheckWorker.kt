@@ -5,14 +5,11 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.lzu.vvsignin.VvApplication
 import com.lzu.vvsignin.data.storage.SignLogStatus
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import com.lzu.vvsignin.widget.SignInWidgetUpdater
 
 /**
- * 第 2 层保活：WorkManager SQLite 持久化每日兜底巡检。
- * 若主闹钟在 21:05 已完成签到，直接零网络请求秒退（几乎 0 耗电）；
- * 若主闹钟被极端 ROM 丢弃，则由本 Worker 自动补签并重排明日调度。
+ * 第 2 层保活：WorkManager SQLite 持久化每日兜底巡检（支持多账号精准补签）。
+ * 若所有已启用账号当日皆已签过，零网络请求秒退；否则仅对未签账号补签。
  */
 class FallbackCheckWorker(
     appContext: Context,
@@ -22,27 +19,30 @@ class FallbackCheckWorker(
     override suspend fun doWork(): Result {
         val app = applicationContext as? VvApplication ?: return Result.success()
         val c = app.container
-        val session = c.store.getSession()
+        val accounts = c.store.listAccounts()
         val settings = c.store.getSettings()
-        if (!session.isLoggedIn || !settings.autoEnabled) return Result.success()
+        if (accounts.isEmpty() || !settings.autoEnabled) return Result.success()
 
-        // 顺手重排明日调度，形成闭环自愈
         c.scheduler.scheduleDaily(settings)
 
-        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        if (settings.lastSuccessDate == today) {
-            return Result.success()
-        }
+        SignInWidgetUpdater.refreshAll(applicationContext, isRunning = true)
+        val report = c.engine.runSignInForAllEnabled(
+            triggerSource = "WorkManager兜底",
+            skipAlreadySignedToday = true,
+        )
+        SignInWidgetUpdater.refreshAll(applicationContext, isRunning = false)
 
-        val outcome = c.engine.runSignIn("WorkManager兜底")
-        val shouldNotify = when (outcome.status) {
+        if (report.items.isEmpty()) return Result.success()
+
+        val overall = report.overallStatus
+        val shouldNotify = when (overall) {
             SignLogStatus.SUCCESS -> settings.notifyOnSuccess
             SignLogStatus.ALREADY_SIGNED, SignLogStatus.NO_ACTIVE_TASK -> settings.notifyOnSkip
             SignLogStatus.MANUAL_REQUIRED, SignLogStatus.NEED_SMS, SignLogStatus.NEED_CAS_RELOGIN, SignLogStatus.FAILED -> true
         }
         if (shouldNotify) {
-            c.localNotifier.notifyResult(outcome.status, outcome.title, outcome.summary)
-            c.remoteNotifier.sendIfConfigured(settings, outcome.title, outcome.summary, outcome.status)
+            c.localNotifier.notifyResult(overall, report.notificationTitle, report.notificationSummary)
+            c.remoteNotifier.sendIfConfigured(settings, report.notificationTitle, report.notificationSummary, overall)
         }
         return Result.success()
     }

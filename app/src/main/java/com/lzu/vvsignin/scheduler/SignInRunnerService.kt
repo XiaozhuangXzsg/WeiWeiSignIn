@@ -8,26 +8,24 @@ import android.os.IBinder
 import android.os.PowerManager
 import com.lzu.vvsignin.VvApplication
 import com.lzu.vvsignin.data.storage.SignLogStatus
-import com.lzu.vvsignin.domain.SignRunOutcome
 import com.lzu.vvsignin.notify.LocalNotifier
+import com.lzu.vvsignin.widget.SignInWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
- * 短生命周期前台执行服务：仅在定时闹钟唤醒后运行数秒，打卡结束立即销毁并释放内存（平时零常驻）。
- * 并在同一唤醒周期内附带 12 小时节流的静默更新/开发者公告检查（0 额外唤醒耗电）。
+ * 短生命周期前台执行服务：仅在定时闹钟或桌面小组件触发后运行数秒，支持多账号串行隔离打卡，
+ * 打卡结束后立即释放 WakeLock 与服务（平时零常驻、零占用）。
  */
 class SignInRunnerService : Service() {
 
     companion object {
         const val EXTRA_IS_FALLBACK = "is_fallback"
-        private const val WAKE_LOCK_TIMEOUT_MS = 60_000L
+        const val EXTRA_FORCE_NOTIFY = "force_notify"
+        private const val WAKE_LOCK_TIMEOUT_MS = 120_000L
         private const val UPDATE_CHECK_INTERVAL_MS = 12L * 3600_000L
     }
 
@@ -41,6 +39,7 @@ class SignInRunnerService : Service() {
         val triggerKind = intent?.getStringExtra(AlarmScheduler.EXTRA_TRIGGER_KIND) ?: "定时闹钟"
         val retryAttempt = intent?.getIntExtra(AlarmScheduler.EXTRA_RETRY_ATTEMPT, 0) ?: 0
         val isFallback = intent?.getBooleanExtra(EXTRA_IS_FALLBACK, false) ?: false
+        val forceNotify = intent?.getBooleanExtra(EXTRA_FORCE_NOTIFY, false) ?: false
 
         val runningNotification = c.localNotifier.buildRunningNotification(triggerKind)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -60,28 +59,32 @@ class SignInRunnerService : Service() {
         scope.launch {
             try {
                 val settings = c.store.getSettings()
-                val session = c.store.getSession()
+                val accounts = c.store.listAccounts()
 
                 // 先预约次日调度，确保任何异常都不会中断后续每日任务
-                if (session.isLoggedIn && settings.autoEnabled) {
+                if (accounts.isNotEmpty() && settings.autoEnabled) {
                     c.scheduler.scheduleDaily(settings)
                 }
 
-                // 兜底闹钟（如 21:20）若今晚已成功签到，直接零请求秒退
-                val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                if (isFallback && settings.lastSuccessDate == today) {
+                SignInWidgetUpdater.refreshAll(applicationContext, isRunning = true)
+                val report = c.engine.runSignInForAllEnabled(
+                    triggerSource = triggerKind,
+                    skipAlreadySignedToday = isFallback,
+                )
+
+                // 兜底巡检时如果全部账号今日皆已签过，直接静默退出零打扰
+                if (isFallback && report.items.isEmpty() && report.skippedAlreadySignedCount > 0) {
                     return@launch
                 }
 
-                val outcome = c.engine.runSignIn(triggerKind)
-
-                val scheduledRetry = if (outcome.shouldRetryLater) {
+                val scheduledRetry = if (report.anyRetryable) {
                     c.scheduler.scheduleRetry(retryAttempt + 1)
                 } else {
                     false
                 }
 
-                val shouldNotify = when (outcome.status) {
+                val overall = report.overallStatus
+                val shouldNotify = forceNotify || when (overall) {
                     SignLogStatus.SUCCESS -> settings.notifyOnSuccess
                     SignLogStatus.ALREADY_SIGNED, SignLogStatus.NO_ACTIVE_TASK -> settings.notifyOnSkip
                     SignLogStatus.MANUAL_REQUIRED, SignLogStatus.NEED_SMS, SignLogStatus.NEED_CAS_RELOGIN -> true
@@ -89,21 +92,22 @@ class SignInRunnerService : Service() {
                 }
 
                 if (shouldNotify) {
-                    val content = if (outcome is SignRunOutcome.Failed && retryAttempt > 0) {
-                        "${outcome.summary}（已重试 $retryAttempt 次仍未成功，请前往企业微信查看）"
+                    val content = if (overall == SignLogStatus.FAILED && retryAttempt > 0) {
+                        "${report.notificationSummary}\n（已重试 $retryAttempt 次仍未成功，请前往企业微信查看）"
                     } else {
-                        outcome.summary
+                        report.notificationSummary
                     }
-                    c.localNotifier.notifyResult(outcome.status, outcome.title, content)
-                    c.remoteNotifier.sendIfConfigured(settings, outcome.title, content, outcome.status)
+                    c.localNotifier.notifyResult(overall, report.notificationTitle, content)
+                    c.remoteNotifier.sendIfConfigured(settings, report.notificationTitle, content, overall)
                 }
 
-                // 复用本次唤醒窗口静默检查 GitHub 新版本与开发者主动公告（12h 节流，零额外唤醒）
+                // 复用本次唤醒窗口静默检查 GitHub 新版本与公告（12h 节流，零额外唤醒）
                 val now = System.currentTimeMillis()
                 if (now - settings.lastUpdateCheckAt >= UPDATE_CHECK_INTERVAL_MS) {
                     c.updateManager.checkForUpdates().onSuccess { info ->
                         c.store.updateSettings { it.copy(lastUpdateCheckAt = now) }
-                        if (info.hasUpdate) {
+                        if (info.hasUpdate && info.latestVersion != settings.lastNotifiedUpdateVersion) {
+                            c.store.updateSettings { it.copy(lastNotifiedUpdateVersion = info.latestVersion) }
                             c.localNotifier.notifyUpdateOrAnnouncement(
                                 title = "薇薇签到发现新版本 v${info.latestVersion}",
                                 content = "打开薇薇签到即可一键更新：${info.changelog.lines().firstOrNull().orEmpty()}",
@@ -118,6 +122,7 @@ class SignInRunnerService : Service() {
                     }
                 }
             } finally {
+                runCatching { SignInWidgetUpdater.refreshAll(applicationContext, isRunning = false) }
                 runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                 stopForegroundCompat()
                 stopSelf(startId)

@@ -6,9 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.lzu.vvsignin.MainActivity
 import com.lzu.vvsignin.data.storage.AppSettings
@@ -40,9 +42,39 @@ class AlarmScheduler(private val context: Context) {
         private const val REQ_SHOW_APP = 3009
 
         private const val WORK_UNIQUE_FALLBACK = "weiwei_daily_fallback_work"
+        private const val WORK_UNIQUE_DAILY_MAINT = "weiwei_daily_maintenance_work"
         private const val FALLBACK_OFFSET_MINUTES = 15
         private const val WORK_FALLBACK_OFFSET_MINUTES = 17
         val RETRY_DELAY_MINUTES = intArrayOf(3, 6, 10)
+
+        /** 纯函数计算距离下一次自动打卡的剩余毫秒数（纯 JVM 可单测） */
+        fun computeCountdownMillis(hour: Int, minute: Int, nowMillis: Long): Long {
+            val target = nextOccurrenceMillisStatic(hour, minute, nowMillis)
+            return (target - nowMillis).coerceAtLeast(0L)
+        }
+
+        /** 将剩余毫秒数格式化为直观倒计时文本（如 02小时 15分 08秒） */
+        fun formatCountdown(remainingMillis: Long): String {
+            val totalSeconds = (remainingMillis / 1000L).coerceAtLeast(0L)
+            val hours = totalSeconds / 3600L
+            val minutes = (totalSeconds % 3600L) / 60L
+            val seconds = totalSeconds % 60L
+            return "%02d小时 %02d分 %02d秒".format(hours, minutes, seconds)
+        }
+
+        private fun nextOccurrenceMillisStatic(hour: Int, minute: Int, nowMillis: Long): Long {
+            val cal = Calendar.getInstance().apply {
+                timeInMillis = nowMillis
+                set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+                set(Calendar.MINUTE, minute.coerceIn(0, 59))
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            if (cal.timeInMillis <= nowMillis + 1_000L) {
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+            }
+            return cal.timeInMillis
+        }
     }
 
     private val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -100,6 +132,26 @@ class AlarmScheduler(private val context: Context) {
 
         // 可选老机型极端常驻模式（默认关闭 = 0 占用）
         syncKeepAliveService(settings)
+        ensureDailyMaintenanceScheduled()
+    }
+
+    /**
+     * 注册每天一次的极低功耗后台维护任务（WorkManager PeriodicWork，联网时由系统合并调度）：
+     * 1) 静默检查 GitHub 新版本与开发者公告，有更新立即推送；
+     * 2) 静默检测账号会话健康状态，若失效提前告警。
+     */
+    fun ensureDailyMaintenanceScheduled() {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = PeriodicWorkRequestBuilder<DailyMaintenanceWorker>(24, TimeUnit.HOURS, 2, TimeUnit.HOURS)
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            WORK_UNIQUE_DAILY_MAINT,
+            ExistingPeriodicWorkPolicy.KEEP,
+            request,
+        )
     }
 
     fun syncKeepAliveService(settings: AppSettings) {

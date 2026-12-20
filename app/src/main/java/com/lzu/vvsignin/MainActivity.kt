@@ -12,12 +12,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lzu.vvsignin.ui.AccountManagerDialog
 import com.lzu.vvsignin.ui.CasWebLoginDialog
 import com.lzu.vvsignin.ui.DisclaimerDialog
 import com.lzu.vvsignin.ui.LoginScreen
 import com.lzu.vvsignin.ui.MainScreen
 import com.lzu.vvsignin.ui.MainViewModel
+import com.lzu.vvsignin.ui.OnboardingTutorialDialog
 import com.lzu.vvsignin.ui.PermissionHealth
 import com.lzu.vvsignin.ui.UpdateDialog
 import com.lzu.vvsignin.ui.inspectPermissions
@@ -36,21 +40,29 @@ class MainActivity : ComponentActivity() {
         permissionHealth = inspectPermissions(this)
 
         setContent {
+            val accounts by viewModel.accounts.collectAsStateWithLifecycle()
             val session by viewModel.session.collectAsStateWithLifecycle()
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val history by viewModel.history.collectAsStateWithLifecycle()
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
             var showCasWebDialog by remember { mutableStateOf(false) }
+            var casAddingNewAccount by remember { mutableStateOf(false) }
+            var showAddGatewayDialog by remember { mutableStateOf(false) }
+            var showAccountManager by remember { mutableStateOf(false) }
             var showManualDisclaimer by remember { mutableStateOf(false) }
+            var showManualTutorial by remember { mutableStateOf(false) }
 
             VvSignInTheme(themeMode = settings.themeMode) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    if (!session.isLoggedIn) {
+                    if (accounts.isEmpty() || !session.isLoggedIn) {
                         LoginScreen(
                             uiState = uiState,
-                            onOpenCasWebLogin = { showCasWebDialog = true },
-                            onLoginGateway = viewModel::loginGateway,
+                            onOpenCasWebLogin = {
+                                casAddingNewAccount = true
+                                showCasWebDialog = true
+                            },
+                            onLoginGateway = { u, p, os -> viewModel.loginGateway(u, p, os, addAsNewAccount = true) },
                             onVerifySms = viewModel::verifySmsCode,
                             onResendSms = viewModel::resendSmsCode,
                             onCancelSms = viewModel::cancelSmsStep,
@@ -58,6 +70,7 @@ class MainActivity : ComponentActivity() {
                         )
                     } else {
                         MainScreen(
+                            accounts = accounts,
                             session = session,
                             settings = settings,
                             history = history,
@@ -65,9 +78,15 @@ class MainActivity : ComponentActivity() {
                             permissionHealth = permissionHealth,
                             nextTriggerLabel = viewModel.nextTriggerLabel(settings),
                             onRefreshPermissions = { permissionHealth = inspectPermissions(this) },
-                            onRefreshTasks = viewModel::refreshTodayTasks,
+                            onRefreshTasks = { viewModel.refreshTodayTasks() },
                             onRunManualSignIn = viewModel::runManualSignIn,
-                            onOpenCasReauth = { showCasWebDialog = true },
+                            onRunManualSignInAll = viewModel::runManualSignInAllAccounts,
+                            onCheckAccountHealth = { viewModel.checkAccountHealthNow(silent = false) },
+                            onOpenAccountManager = { showAccountManager = true },
+                            onOpenCasReauth = {
+                                casAddingNewAccount = false
+                                showCasWebDialog = true
+                            },
                             onUpdateSettings = viewModel::updateSettings,
                             onAddPhotos = { uris -> viewModel.addPhotos(contentResolver, uris) },
                             onRemovePhoto = viewModel::removePhoto,
@@ -75,13 +94,14 @@ class MainActivity : ComponentActivity() {
                             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
                             onDismissBannerNotice = viewModel::dismissBannerNotice,
                             onOpenDisclaimer = { showManualDisclaimer = true },
+                            onOpenTutorial = { showManualTutorial = true },
                             onClearHistory = viewModel::clearHistory,
-                            onLogout = viewModel::logout,
+                            onLogout = viewModel::logoutAll,
                             onSnackbarShown = viewModel::clearSnackbar,
                         )
                     }
 
-                    // 首次打开自动展示声明弹窗（或手动点击「查看软件声明」）
+                    // 首次打开先展示声明弹窗，确认后无缝进入 4 步新手教程指引
                     if (!settings.disclaimerAccepted || showManualDisclaimer) {
                         DisclaimerDialog(
                             isFirstLaunch = !settings.disclaimerAccepted,
@@ -90,16 +110,79 @@ class MainActivity : ComponentActivity() {
                                 showManualDisclaimer = false
                             },
                         )
+                    } else if (!settings.tutorialCompleted || showManualTutorial) {
+                        OnboardingTutorialDialog(
+                            isFirstLaunch = !settings.tutorialCompleted,
+                            onFinish = {
+                                if (!settings.tutorialCompleted) viewModel.completeTutorial()
+                                showManualTutorial = false
+                            },
+                        )
                     }
 
-                    // 零冲突 CAS 内置微信 UA 官方认证页
+                    // 多账号隔离管理面板
+                    if (showAccountManager && accounts.isNotEmpty()) {
+                        AccountManagerDialog(
+                            accounts = accounts,
+                            activeAccountId = session.id,
+                            onSelectAccount = { id ->
+                                viewModel.switchAccount(id)
+                                showAccountManager = false
+                            },
+                            onToggleAuto = viewModel::setAccountAutoEnabled,
+                            onRemoveAccount = viewModel::removeAccount,
+                            onAddCasAccount = {
+                                showAccountManager = false
+                                casAddingNewAccount = true
+                                showCasWebDialog = true
+                            },
+                            onAddGatewayAccount = {
+                                showAccountManager = false
+                                showAddGatewayDialog = true
+                            },
+                            onDismiss = { showAccountManager = false },
+                        )
+                    }
+
+                    // 添加新网关隔离账号全屏弹窗
+                    if (showAddGatewayDialog) {
+                        Dialog(
+                            onDismissRequest = { showAddGatewayDialog = false },
+                            properties = DialogProperties(usePlatformDefaultWidth = false),
+                        ) {
+                            Surface(modifier = Modifier.fillMaxSize()) {
+                                LoginScreen(
+                                    uiState = uiState,
+                                    onOpenCasWebLogin = {
+                                        showAddGatewayDialog = false
+                                        casAddingNewAccount = true
+                                        showCasWebDialog = true
+                                    },
+                                    onLoginGateway = { u, p, os ->
+                                        viewModel.loginGateway(u, p, os, addAsNewAccount = true)
+                                        showAddGatewayDialog = false
+                                    },
+                                    onVerifySms = viewModel::verifySmsCode,
+                                    onResendSms = viewModel::resendSmsCode,
+                                    onCancelSms = {
+                                        viewModel.cancelSmsStep()
+                                        showAddGatewayDialog = false
+                                    },
+                                    onOpenDisclaimer = { showManualDisclaimer = true },
+                                )
+                            }
+                        }
+                    }
+
+                    // 零冲突 CAS 内置微信 UA 官方认证页（添加新号时强制清空旧 Cookie 防串号）
                     if (showCasWebDialog) {
                         CasWebLoginDialog(
-                            clearCookiesFirst = !session.isLoggedIn,
+                            title = if (casAddingNewAccount) "添加隔离账号（零冲突 CAS）" else "刷新当前账号授权",
+                            clearCookiesFirst = true,
                             onDismiss = { showCasWebDialog = false },
                             onAuthenticated = { modAuthCas, casTgc ->
                                 showCasWebDialog = false
-                                viewModel.completeCasWebLogin(modAuthCas, casTgc)
+                                viewModel.completeCasWebLogin(modAuthCas, casTgc, addAsNewAccount = casAddingNewAccount)
                             },
                         )
                     }

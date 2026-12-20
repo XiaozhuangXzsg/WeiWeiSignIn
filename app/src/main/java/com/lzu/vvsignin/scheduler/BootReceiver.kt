@@ -20,9 +20,10 @@ class BootReceiver : BroadcastReceiver() {
         }
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val session = app.container.store.getSession()
+                val accounts = app.container.store.listAccounts()
                 val settings = app.container.store.getSettings()
-                if (session.isLoggedIn && settings.autoEnabled) {
+                app.container.scheduler.ensureDailyMaintenanceScheduled()
+                if (accounts.isNotEmpty() && settings.autoEnabled) {
                     app.container.scheduler.scheduleDaily(settings)
                 }
             } finally {

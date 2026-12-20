@@ -22,22 +22,36 @@ import kotlin.random.Random
 
 interface PhotoProvider {
     fun pickPhotoJpeg(mode: PhotoPickMode, fixedName: String): ByteArray?
+    fun pickPhotoJpeg(accountId: String, mode: PhotoPickMode, fixedName: String): ByteArray? =
+        pickPhotoJpeg(mode, fixedName)
 }
 
 /**
- * 本地宿舍照片兜底库：仅当某次晚点名开启 isPhoto=1 时使用。
- * 上传前进行轻微自然化重编码（缩放 + 亮度微调 + 轻量像素微噪 + 随机 JPEG 质量），
- * 自动剥离 EXIF 并避免每次上传的字节哈希完全相同。
+ * 按账号物理隔离的本地宿舍照片兜底库（filesDir/sign_photos/<accountId>/）：
+ * 防止多账号模式下不同同学的照片混淆；同时向后兼容早期单账号遗留照片。
  */
 class PhotoLibrary(context: Context) : PhotoProvider {
 
-    private val dir = File(context.filesDir, "sign_photos")
+    private val rootDir = File(context.filesDir, "sign_photos")
 
-    fun list(): List<File> =
-        dir.listFiles()?.filter { it.isFile && it.length() > 0 }?.sortedBy { it.name }.orEmpty()
+    private fun accountDir(accountId: String): File {
+        val safe = accountId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.ifBlank { "default" }
+        return File(rootDir, safe)
+    }
 
-    fun add(resolver: ContentResolver, uri: Uri): Boolean {
-        dir.mkdirs()
+    fun list(accountId: String = "default"): List<File> {
+        val dir = accountDir(accountId)
+        val own = dir.listFiles()?.filter { it.isFile && it.length() > 0 }?.sortedBy { it.name }.orEmpty()
+        if (own.isNotEmpty()) return own
+        // 兼容早期单账号直接存在 rootDir 下的历史照片（仅对首个迁移账号回退可见）
+        if (accountId == "primary-migrated" || accountId == "default") {
+            return rootDir.listFiles()?.filter { it.isFile && it.length() > 0 }?.sortedBy { it.name }.orEmpty()
+        }
+        return emptyList()
+    }
+
+    fun add(resolver: ContentResolver, uri: Uri, accountId: String = "default"): Boolean {
+        val dir = accountDir(accountId).apply { mkdirs() }
         val bmp = decodeSampled(resolver, uri, maxSide = 1280) ?: return false
         return try {
             val out = ByteArrayOutputStream()
@@ -53,26 +67,31 @@ class PhotoLibrary(context: Context) : PhotoProvider {
     }
 
     fun remove(file: File): Boolean {
-        val root = runCatching { dir.canonicalFile }.getOrNull() ?: return false
-        val parent = runCatching { file.parentFile?.canonicalFile }.getOrNull() ?: return false
-        return if (parent == root) file.delete() else false
+        val canonicalRoot = runCatching { rootDir.canonicalPath }.getOrNull() ?: return false
+        val canonicalFile = runCatching { file.canonicalPath }.getOrNull() ?: return false
+        return if (canonicalFile.startsWith(canonicalRoot + File.separator)) file.delete() else false
+    }
+
+    fun clearAccount(accountId: String) {
+        accountDir(accountId).deleteRecursively()
     }
 
     fun clearAll() {
-        dir.listFiles()?.forEach { runCatching { it.delete() } }
+        rootDir.deleteRecursively()
     }
 
-    override fun pickPhotoJpeg(mode: PhotoPickMode, fixedName: String): ByteArray? {
-        val files = list()
+    override fun pickPhotoJpeg(mode: PhotoPickMode, fixedName: String): ByteArray? =
+        pickPhotoJpeg("default", mode, fixedName)
+
+    override fun pickPhotoJpeg(accountId: String, mode: PhotoPickMode, fixedName: String): ByteArray? {
+        val files = list(accountId)
         if (files.isEmpty()) return null
         val chosen = when (mode) {
             PhotoPickMode.ROTATE -> {
                 val dayNum = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date()).toIntOrNull() ?: 0
                 files[dayNum % files.size]
             }
-            PhotoPickMode.FIXED -> {
-                files.firstOrNull { it.name == fixedName } ?: files.first()
-            }
+            PhotoPickMode.FIXED -> files.firstOrNull { it.name == fixedName } ?: files.first()
             PhotoPickMode.RANDOM -> files.random()
         }
         val source = BitmapFactory.decodeFile(chosen.absolutePath) ?: return null
@@ -91,9 +110,8 @@ class PhotoLibrary(context: Context) : PhotoProvider {
         if (w <= 0 || h <= 0) return null
 
         var sample = 1
-        while (max(w, h) / sample > maxSide * 2) {
-            sample *= 2
-        }
+        while (max(w, h) / sample > maxSide * 2) sample *= 2
+
         val decoded = resolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
         } ?: return null
@@ -119,8 +137,8 @@ class PhotoLibrary(context: Context) : PhotoProvider {
         val outBmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(outBmp)
-            val brightness = (Random.nextFloat() - 0.5f) * 8f // [-4, +4]
-            val contrast = 0.97f + Random.nextFloat() * 0.06f // [0.97, 1.03]
+            val brightness = (Random.nextFloat() - 0.5f) * 8f
+            val contrast = 0.97f + Random.nextFloat() * 0.06f
             val translate = (-0.5f * contrast + 0.5f) * 255f + brightness
             val cm = ColorMatrix(
                 floatArrayOf(
@@ -135,7 +153,6 @@ class PhotoLibrary(context: Context) : PhotoProvider {
             }
             canvas.drawBitmap(scaled, 0f, 0f, paint)
 
-            // 轻量传感器散粒噪声采样（低开销随机抖动若干像素避免重拷贝 OOM）
             val pixels = IntArray(targetW * targetH)
             outBmp.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
             val rng = Random.Default
@@ -150,8 +167,7 @@ class PhotoLibrary(context: Context) : PhotoProvider {
             outBmp.setPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
 
             val baos = ByteArrayOutputStream()
-            val quality = rng.nextInt(76, 91)
-            outBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            outBmp.compress(Bitmap.CompressFormat.JPEG, rng.nextInt(76, 91), baos)
             return baos.toByteArray()
         } finally {
             if (scaled != src) scaled.recycle()

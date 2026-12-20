@@ -1,10 +1,10 @@
 {
-  "latestVersion": "2.0.0",
-  "apkUrl": "https://github.com/XiaozhuangXzsg/WeiWeiSignIn/releases/download/v2.0.0/WeiWeiSignIn-v2.0.0.apk",
+  "latestVersion": "2.1.0",
+  "apkUrl": "https://github.com/XiaozhuangXzsg/WeiWeiSignIn/releases/download/v2.1.0/WeiWeiSignIn-v2.1.0.apk",
   "releasePageUrl": "https://github.com/XiaozhuangXzsg/WeiWeiSignIn/releases/latest",
-  "changelog": "1. 正式更名为「薇薇签到」，焕新原神·薇斯纳（Vesna）双主题与专属 Q 版图标\n2. 新增「零冲突 CAS 模式」+ 持久化 MOD_AUTH_CAS/CASTGC，100% 不顶掉官方兰大 App\n3. 兼容 Android 7.0~15 全国产机型，内置小米/一加/OPPO/vivo/华为/荣耀防杀一键引导\n4. 三层零常驻极低功耗唤醒保活 + GitHub 静默检查更新与主动公告推送",
+  "changelog": "1. 新增多账号彻底隔离登录：每账号独立加密存储、独立 CookieJar 零串号、独立照片目录，每晚串行自动打卡并汇总通知\n2. 新增 1×1 与高 1 宽 2（2×1）两款零耗电薇斯纳主题桌面小组件，实时显示今日签到进度并支持桌面一键手动签到\n3. 首页新增每秒实时自动打卡倒计时、每日账号健康静默体检与提前过期预警\n4. 新增每天低功耗静默检测 GitHub 新版本推送与首次打开 4 步交互式新手教程指引",
   "forceUpdate": false,
-  "noticeId": "2026-12-v2-welcome",
-  "noticeTitle": "欢迎使用薇薇签到 v2.0",
-  "noticeBody": "默认已启用「零冲突 CAS 模式」，与官方兰大 App 互不顶号！如有需要也可在设置中查看同作者兰大课表软件 Schedule。"
+  "noticeId": "2026-12-v2.1-multi-widget",
+  "noticeTitle": "薇薇签到 v2.1.0 现已发布",
+  "noticeBody": "新增多账号彻底隔离登录、1×1 与高 1 宽 2 零耗电桌面小组件、实时倒计时与每日账号体检，旧账号升级无缝保留！"
 }

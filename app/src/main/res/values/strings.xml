@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">薇薇签到</string>
+    <string name="widget_1x1_label">薇薇签到 (1×1)</string>
+    <string name="widget_2x1_label">薇薇签到 (高1宽2)</string>
+    <string name="widget_1x1_desc">极简单格状态卡片：未签点击直接后台一键签到，已签点击打开详情</string>
+    <string name="widget_2x1_desc">高1宽2卡片：左侧查看今日签到状态，右侧独立按钮一键手动签到</string>
 </resources>

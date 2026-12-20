@@ -46,6 +46,7 @@ import com.lzu.vvsignin.data.network.FdmApi
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun CasWebLoginDialog(
+    title: String = "零冲突官方认证",
     clearCookiesFirst: Boolean = true,
     onDismiss: () -> Unit,
     onAuthenticated: (modAuthCas: String, casTgc: String) -> Unit,
@@ -64,9 +65,9 @@ fun CasWebLoginDialog(
                 TopAppBar(
                     title = {
                         Column {
-                            Text("零冲突官方认证", fontWeight = FontWeight.Bold)
+                            Text(title, fontWeight = FontWeight.Bold)
                             Text(
-                                text = "走学校 CAS 网页通道 · 不顶掉兰大 App",
+                                text = "走学校 CAS 网页通道 · 自动隔离 Cookie 不顶兰大 App",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
