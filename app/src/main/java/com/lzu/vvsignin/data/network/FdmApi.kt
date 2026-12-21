@@ -98,6 +98,18 @@ class FdmApi(
         fun has(name: String): Boolean = getValue(name) != null
 
         @Synchronized
+        fun exportHostBundle(host: String): String {
+            val now = System.currentTimeMillis()
+            val merged = LinkedHashMap<String, String>()
+            for (c in store.values) {
+                if (c.expiresAt > now && (c.domain == host || host.endsWith(".${c.domain}"))) {
+                    merged[c.name] = c.value
+                }
+            }
+            return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        }
+
+        @Synchronized
         fun clear() = store.clear()
     }
 
@@ -122,20 +134,48 @@ class FdmApi(
 
     fun exportModAuthCas(): String? = jar.getValue("MOD_AUTH_CAS")
 
+    fun exportFdmCookieBundle(): String = jar.exportHostBundle(baseHost)
+
     fun exportCasTgc(): String? = jar.getValue("CASTGC")
 
-    /** 从本机加密存储恢复持久化 MOD_AUTH_CAS（冷启动零认证、不顶号） */
+    /**
+     * 从本机加密存储恢复辅导猫持久化会话（冷启动零认证、不顶号）。
+     * 兼容旧版单值 MOD_AUTH_CAS 以及新版完整 "MOD_AUTH_CAS=...; _WEU=...; route=..." Cookie 包。
+     */
     fun restoreModAuthCas(modAuthCas: String) {
-        val value = modAuthCas.trim()
-        if (value.isBlank()) return
-        val cookie = Cookie.Builder()
-            .name("MOD_AUTH_CAS")
-            .value(value)
-            .domain(baseHost)
-            .path("/")
-            .expiresAt(System.currentTimeMillis() + 30L * 86_400_000L)
-            .build()
-        jar.putCookie(cookie)
+        val raw = modAuthCas.trim()
+        if (raw.isBlank()) return
+        val expiresAt = System.currentTimeMillis() + 30L * 86_400_000L
+        if ('=' in raw) {
+            raw.split(';').forEach { part ->
+                val trimmed = part.trim()
+                val idx = trimmed.indexOf('=')
+                if (idx > 0) {
+                    val name = trimmed.substring(0, idx).trim()
+                    val value = trimmed.substring(idx + 1).trim()
+                    if (name.isNotBlank() && value.isNotBlank()) {
+                        jar.putCookie(
+                            Cookie.Builder()
+                                .name(name)
+                                .value(value)
+                                .domain(baseHost)
+                                .path("/")
+                                .expiresAt(expiresAt)
+                                .build(),
+                        )
+                    }
+                }
+            }
+        } else {
+            val cookie = Cookie.Builder()
+                .name("MOD_AUTH_CAS")
+                .value(raw)
+                .domain(baseHost)
+                .path("/")
+                .expiresAt(expiresAt)
+                .build()
+            jar.putCookie(cookie)
+        }
     }
 
     fun clearSession() = jar.clear()

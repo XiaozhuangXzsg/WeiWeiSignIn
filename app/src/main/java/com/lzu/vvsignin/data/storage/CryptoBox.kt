@@ -64,14 +64,21 @@ class AndroidKeystoreCipher(
 
     override fun decrypt(cipherText: String): String {
         if (cipherText.isEmpty()) return ""
-        return runCatching {
-            val combined = Base64.decode(cipherText, Base64.NO_WRAP)
-            if (combined.size <= GCM_IV_LENGTH) return ""
-            val iv = combined.copyOfRange(0, GCM_IV_LENGTH)
-            val body = combined.copyOfRange(GCM_IV_LENGTH, combined.size)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
-            String(cipher.doFinal(body), Charsets.UTF_8)
-        }.getOrDefault("")
+        repeat(2) { attempt ->
+            val result = runCatching {
+                val combined = Base64.decode(cipherText, Base64.NO_WRAP)
+                if (combined.size <= GCM_IV_LENGTH) return ""
+                val iv = combined.copyOfRange(0, GCM_IV_LENGTH)
+                val body = combined.copyOfRange(GCM_IV_LENGTH, combined.size)
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+                String(cipher.doFinal(body), Charsets.UTF_8)
+            }
+            if (result.isSuccess) return result.getOrDefault("")
+            if (attempt == 0) {
+                runCatching { Thread.sleep(50L) }
+            }
+        }
+        return ""
     }
 }

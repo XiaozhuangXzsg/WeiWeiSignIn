@@ -154,13 +154,13 @@ class AlarmScheduler(private val context: Context) {
             request,
         )
 
-        // 每 3 小时轻量滑动保活 MOD_AUTH_CAS（仅联网时由系统合并调度，防止隔夜空闲过期）
-        val keepAliveReq = PeriodicWorkRequestBuilder<SessionKeepAliveWorker>(3, TimeUnit.HOURS, 30, TimeUnit.MINUTES)
+        // 每 45 分钟轻量滑动保活 fdm MOD_AUTH_CAS + 每 4 小时主动续命 SSO（UPDATE 策略确保覆盖旧版 3h 周期）
+        val keepAliveReq = PeriodicWorkRequestBuilder<SessionKeepAliveWorker>(45, TimeUnit.MINUTES, 15, TimeUnit.MINUTES)
             .setConstraints(constraints)
             .build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             WORK_UNIQUE_SESSION_KEEPALIVE,
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             keepAliveReq,
         )
     }

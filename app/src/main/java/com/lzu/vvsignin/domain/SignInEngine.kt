@@ -1,7 +1,9 @@
 package com.lzu.vvsignin.domain
 
+import com.lzu.vvsignin.data.network.CasRefreshResult
 import com.lzu.vvsignin.data.network.CasSessionRefresher
 import com.lzu.vvsignin.data.network.FdmApi
+import com.lzu.vvsignin.data.network.HeadlessCasRefresher
 import com.lzu.vvsignin.data.network.LzuGatewayApi
 import com.lzu.vvsignin.data.network.model.FdmCategory
 import com.lzu.vvsignin.data.network.model.FdmTask
@@ -209,6 +211,69 @@ class SignInEngine(
         val account = resolveAccount(accountId)
             ?: return@withLock AccountHealthResult.Unhealthy("当前尚未登录，请先授权账号")
         checkAccountHealthLocked(account)
+    }
+
+    /**
+     * CAS 账号双层低功耗保活：
+     * 1) 轻量只读探活 fdm.lzu.edu.cn（刷新 MOD_AUTH_CAS 滑动窗口，失效自动走无头续期）；
+     * 2) 若距上次 SSO 续票已达 proactiveSsoIntervalMs（默认 4 小时），主动走一次无头轻触维持 CASTGC 活跃；
+     *    主动轻触遇临时超时/网络受阻绝不降级当前已健康的 fdm 状态。
+     */
+    suspend fun keepAliveCasAccount(
+        accountId: String,
+        proactiveSsoIntervalMs: Long = 4L * 3600_000L,
+    ): AccountHealthResult = runMutex.withLock {
+        val account = resolveAccount(accountId)
+            ?: return@withLock AccountHealthResult.Unhealthy("当前尚未登录，请先授权账号")
+        val initial = checkAccountHealthLocked(account)
+        if (!initial.isHealthy || casRefresher == null || account.authMode != AuthMode.CAS_WEB_ZERO_CONFLICT) {
+            return@withLock initial
+        }
+
+        val latest = store.getAccount(account.id) ?: account
+        val now = clock()
+        val elapsedSinceSso = now - latest.lastSsoTouchAt
+        if (latest.lastSsoTouchAt > 0L && elapsedSinceSso < proactiveSsoIntervalMs) {
+            val diag = "${HeadlessCasRefresher.formatDiagTime(now)} fdm 探活正常"
+            store.updateAccountCasDiagnostics(latest.id, diagnostic = diag)
+            return@withLock initial
+        }
+
+        val preserveNative = isSingleCasAccount()
+        when (
+            val res = casRefresher.refresh(
+                ssoCookieBundle = latest.casTgc,
+                expiredModAuthCas = latest.fdmModAuthCas,
+                preserveNativeCookies = preserveNative,
+            )
+        ) {
+            is CasRefreshResult.Success -> {
+                store.updateAccountFdmCookies(
+                    accountId = latest.id,
+                    modAuthCas = res.fdmCookieBundle,
+                    casTgc = res.ssoCookieSnapshot,
+                    ssoTouchAt = now,
+                    diagnostic = "主动双保活 · ${res.trace}",
+                )
+                initial
+            }
+
+            is CasRefreshResult.TransientFailure -> {
+                store.updateAccountCasDiagnostics(
+                    accountId = latest.id,
+                    diagnostic = "fdm 正常，主动续 SSO 暂缓(${res.reason})",
+                )
+                initial
+            }
+
+            is CasRefreshResult.SessionExpired -> {
+                store.updateAccountCasDiagnostics(
+                    accountId = latest.id,
+                    diagnostic = "fdm 仍可用，但 SSO 已要求重登(${res.trace})",
+                )
+                AccountHealthResult.Healthy("${latest.authMode.badge} · 建议抽空刷新授权")
+            }
+        }
     }
 
     /** 每日静默维护：逐一检测所有已添加账号的会话健康状态并分别落盘 */
@@ -472,14 +537,29 @@ class SignInEngine(
     private suspend fun <T> withSessionRetry(accountId: String, api: FdmApi, block: suspend () -> T): T {
         ensureAccountSession(accountId, api, allowPersistedRestore = true)
         return try {
-            block()
+            block().also { syncUpdatedFdmCookies(accountId, api) }
         } catch (e: FdmApi.FdmException) {
             if (!e.isAuth) throw e
             api.clearSession()
             ensureAccountSession(accountId, api, allowPersistedRestore = false)
-            block()
+            block().also { syncUpdatedFdmCookies(accountId, api) }
         }
     }
+
+    /** 若辅导猫响应通过 Set-Cookie 滚动刷新了会话 Cookie，及时写回本机加密存储 */
+    private suspend fun syncUpdatedFdmCookies(accountId: String, api: FdmApi) {
+        val freshBundle = api.exportFdmCookieBundle()
+        if (freshBundle.isBlank() || HeadlessCasRefresher.extractCookieValue(freshBundle, "MOD_AUTH_CAS").isNullOrBlank()) {
+            return
+        }
+        val current = store.getAccount(accountId) ?: return
+        if (freshBundle != current.fdmModAuthCas) {
+            store.updateAccountFdmCookies(accountId, modAuthCas = freshBundle)
+        }
+    }
+
+    private suspend fun isSingleCasAccount(): Boolean =
+        store.listAccounts().count { it.authMode == AuthMode.CAS_WEB_ZERO_CONFLICT } <= 1
 
     private suspend fun ensureAccountSession(
         accountId: String,
@@ -498,21 +578,45 @@ class SignInEngine(
         when (session.authMode) {
             AuthMode.CAS_WEB_ZERO_CONFLICT -> {
                 if (casRefresher != null) {
-                    val refreshed = if (session.casTgc.isNotBlank()) {
-                        casRefresher.refresh(session.casTgc)
-                    } else null
-                    if (refreshed != null) {
-                        val (freshMod, freshSsoBundle) = refreshed
-                        api.restoreModAuthCas(freshMod)
-                        store.updateAccountFdmCookies(session.id, modAuthCas = freshMod, casTgc = freshSsoBundle)
-                    } else {
-                        throw FdmApi.CasSessionExpiredException(
-                            "${session.displayName} 的 CAS 会话已过期，请打开薇薇签到点「刷新当前授权」补登（不影响兰大 App）",
+                    val preserveNative = isSingleCasAccount()
+                    when (
+                        val refreshed = casRefresher.refresh(
+                            ssoCookieBundle = session.casTgc,
+                            expiredModAuthCas = session.fdmModAuthCas,
+                            preserveNativeCookies = preserveNative,
                         )
+                    ) {
+                        is CasRefreshResult.Success -> {
+                            api.restoreModAuthCas(refreshed.fdmCookieBundle)
+                            store.updateAccountFdmCookies(
+                                accountId = session.id,
+                                modAuthCas = refreshed.fdmCookieBundle,
+                                casTgc = refreshed.ssoCookieSnapshot,
+                                ssoTouchAt = clock(),
+                                diagnostic = refreshed.trace,
+                            )
+                        }
+
+                        is CasRefreshResult.SessionExpired -> {
+                            store.updateAccountCasDiagnostics(session.id, diagnostic = refreshed.trace)
+                            throw FdmApi.CasSessionExpiredException(
+                                "${session.displayName} 的 CAS 会话已过期，请打开薇薇签到点「刷新当前授权」补登（不影响兰大 App）",
+                            )
+                        }
+
+                        is CasRefreshResult.TransientFailure -> {
+                            store.updateAccountCasDiagnostics(session.id, diagnostic = refreshed.trace)
+                            throw IOException("CAS 自动续期临时受阻：${refreshed.reason}")
+                        }
                     }
                 } else {
                     val (freshMod, freshTgc) = api.fdmLoginWithCasTgc(session.casTgc)
-                    store.updateAccountFdmCookies(session.id, modAuthCas = freshMod, casTgc = freshTgc)
+                    store.updateAccountFdmCookies(
+                        accountId = session.id,
+                        modAuthCas = freshMod,
+                        casTgc = freshTgc,
+                        ssoTouchAt = clock(),
+                    )
                 }
             }
 

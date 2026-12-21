@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lzu.vvsignin.VvApplication
 import com.lzu.vvsignin.data.network.FdmApi
+import com.lzu.vvsignin.data.network.HeadlessCasRefresher
 import com.lzu.vvsignin.data.network.model.FdmTask
 import com.lzu.vvsignin.data.network.model.GatewayLoginResult
 import com.lzu.vvsignin.data.storage.AppSettings
@@ -78,12 +79,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val history: StateFlow<List<SignHistoryEntry>> = c.historyStore.entries
 
+    private val _isStoreLoaded = MutableStateFlow(false)
+    val isStoreLoaded: StateFlow<Boolean> = _isStoreLoaded.asStateFlow()
+
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private var smsTimerJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            c.store.accountsFlow.collect {
+                _isStoreLoaded.value = true
+            }
+        }
         viewModelScope.launch {
             session.collect { acc ->
                 val accId = acc.id.ifBlank { "default" }
@@ -186,6 +195,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val isolatedApi = FdmApi()
             isolatedApi.restoreModAuthCas(modAuthCas)
             val stuName = isolatedApi.fetchStudentName()
+            val now = System.currentTimeMillis()
+            val fdmKeys = HeadlessCasRefresher.parseCookiePairs(modAuthCas).keys.ifEmpty { setOf("MOD_AUTH_CAS") }
+            val ssoKeys = HeadlessCasRefresher.extractDiagnosticKeys(casTgc)
+            val loginDiag = "${HeadlessCasRefresher.formatDiagTime(now)} 官方授权成功 · fdm=${fdmKeys.joinToString(",")} · sso=${ssoKeys.size}项"
 
             val existingActive = c.store.getSession()
             val targetAccount = if (addAsNewAccount || !existingActive.isLoggedIn) {
@@ -197,6 +210,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     fdmModAuthCas = modAuthCas,
                     casTgc = casTgc,
                     autoEnabled = true,
+                    lastSsoTouchAt = now,
+                    lastRefreshDiagnostic = loginDiag,
                 )
             } else {
                 existingActive.copy(
@@ -204,6 +219,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     studentName = stuName.ifBlank { existingActive.studentName },
                     fdmModAuthCas = modAuthCas,
                     casTgc = casTgc.ifBlank { existingActive.casTgc },
+                    lastSsoTouchAt = now,
+                    lastRefreshDiagnostic = loginDiag,
                 )
             }
 

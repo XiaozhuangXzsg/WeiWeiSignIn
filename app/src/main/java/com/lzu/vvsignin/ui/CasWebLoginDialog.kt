@@ -159,19 +159,21 @@ fun CasWebLoginDialog(
     fun tryCaptureSession(url: String?, cm: CookieManager) {
         if (captured) return
         cm.flush()
-        val fdmCookies = cm.getCookie("https://fdm.lzu.edu.cn").orEmpty()
-        val modAuth = HeadlessCasRefresher.extractCookieValue(fdmCookies, "MOD_AUTH_CAS")
+        val fdmBundle = HeadlessCasRefresher.collectFdmCookieBundle(cm)
+        val modAuth = HeadlessCasRefresher.extractCookieValue(fdmBundle, "MOD_AUTH_CAS")
         val onFdmPage = url?.contains("fdm.lzu.edu.cn") == true &&
             !url.contains("/iap/login") &&
             !url.contains("sso.lzu.edu.cn")
         if (!modAuth.isNullOrBlank() && onFdmPage) {
-            val ssoBundle = HeadlessCasRefresher.collectSsoCookieBundle(cm)
+            val ssoSnapshot = HeadlessCasRefresher.collectSsoCookieSnapshot(cm)
+            cm.flush()
             captured = true
             if (BuildConfig.DEBUG) {
-                val keys = HeadlessCasRefresher.parseCookiePairs(ssoBundle).keys
-                Log.d(TAG_CAS_WEB, "Session captured on ${Uri.parse(url).path}, ssoCookieKeys=$keys")
+                val fdmKeys = HeadlessCasRefresher.parseCookiePairs(fdmBundle).keys
+                val ssoKeys = HeadlessCasRefresher.extractDiagnosticKeys(ssoSnapshot)
+                Log.d(TAG_CAS_WEB, "Session captured on ${Uri.parse(url).path}, fdmKeys=$fdmKeys, ssoKeys=$ssoKeys")
             }
-            onAuthenticated(modAuth, ssoBundle)
+            onAuthenticated(fdmBundle, ssoSnapshot)
         }
     }
 

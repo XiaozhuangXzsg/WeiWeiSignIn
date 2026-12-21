@@ -1,5 +1,6 @@
 package com.lzu.vvsignin.domain
 
+import com.lzu.vvsignin.data.network.CasRefreshResult
 import com.lzu.vvsignin.data.network.CasSessionRefresher
 import com.lzu.vvsignin.data.network.FdmApi
 import com.lzu.vvsignin.data.network.HeadlessCasRefresher
@@ -21,6 +22,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -28,6 +30,7 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class FdmCasZeroConflictTest {
@@ -35,7 +38,17 @@ class FdmCasZeroConflictTest {
     private lateinit var gatewayServer: MockWebServer
     private lateinit var fdmServer: MockWebServer
 
-    private class MemStore(var session: AuthSession) : CredentialStore {
+    private class MemStore(vararg initial: AuthSession) : CredentialStore {
+        val accounts = initial.toMutableList()
+        var session: AuthSession
+            get() = accounts.firstOrNull() ?: AuthSession()
+            set(value) {
+                if (accounts.isEmpty()) accounts.add(value) else accounts[0] = value
+            }
+
+        override suspend fun listAccounts(): List<AuthSession> = accounts.filter { it.isLoggedIn }
+        override suspend fun getAccount(accountId: String): AuthSession? =
+            accounts.firstOrNull { it.id == accountId } ?: accounts.firstOrNull()
         override suspend fun getSession(): AuthSession = session
         override suspend fun ensureDeviceId(): String = "dev-1"
         override suspend fun saveSession(session: AuthSession) { this.session = session }
@@ -43,10 +56,63 @@ class FdmCasZeroConflictTest {
         override suspend fun updateFdmCookies(modAuthCas: String, casTgc: String?, studentName: String?) {
             session = session.copy(fdmModAuthCas = modAuthCas, casTgc = casTgc ?: session.casTgc)
         }
-        override suspend fun clearSession() { session = AuthSession() }
+        override suspend fun updateAccountFdmCookies(
+            accountId: String,
+            modAuthCas: String,
+            casTgc: String?,
+            studentName: String?,
+            ssoTouchAt: Long?,
+            diagnostic: String?,
+        ) {
+            val idx = accounts.indexOfFirst { it.id == accountId }.takeIf { it >= 0 } ?: 0
+            if (idx < accounts.size) {
+                val cur = accounts[idx]
+                accounts[idx] = cur.copy(
+                    fdmModAuthCas = modAuthCas,
+                    casTgc = if (!casTgc.isNullOrBlank()) casTgc else cur.casTgc,
+                    studentName = if (!studentName.isNullOrBlank()) studentName else cur.studentName,
+                    lastSsoTouchAt = ssoTouchAt ?: cur.lastSsoTouchAt,
+                    lastRefreshDiagnostic = diagnostic ?: cur.lastRefreshDiagnostic,
+                )
+            }
+        }
+        override suspend fun updateAccountCasDiagnostics(
+            accountId: String,
+            ssoTouchAt: Long?,
+            diagnostic: String,
+        ) {
+            val idx = accounts.indexOfFirst { it.id == accountId }.takeIf { it >= 0 } ?: 0
+            if (idx < accounts.size) {
+                val cur = accounts[idx]
+                accounts[idx] = cur.copy(
+                    lastSsoTouchAt = ssoTouchAt ?: cur.lastSsoTouchAt,
+                    lastRefreshDiagnostic = diagnostic,
+                )
+            }
+        }
+        override suspend fun clearSession() { accounts.clear() }
         override suspend fun getSettings(): AppSettings = AppSettings()
         override suspend fun markSuccessDate(yyyyMmDd: String) {}
     }
+
+    private fun buildEngine(
+        store: CredentialStore,
+        origin: String,
+        casRefresher: CasSessionRefresher? = null,
+        clock: () -> Long = { System.currentTimeMillis() },
+    ): SignInEngine = SignInEngine(
+        store = store,
+        gatewayApi = LzuGatewayApi(baseUrl = gatewayServer.url("").toString().trimEnd('/')),
+        fdmApi = FdmApi(baseUrl = "$origin/wec-counselor-attendance-apps"),
+        locationResolver = object : SignLocationResolver {
+            override suspend fun resolve(fences: List<FdmFence>, mode: LocationMode) =
+                ResolvedLocation(104.1563, 35.9432, "榆中校区", "真实定位", true)
+        },
+        photoProvider = object : PhotoProvider { override fun pickPhotoJpeg(mode: PhotoPickMode, fixedName: String) = null },
+        historySink = object : HistorySink { override suspend fun append(entry: SignHistoryEntry) {} },
+        clock = clock,
+        casRefresher = casRefresher,
+    )
 
     @Before
     fun setUp() {
@@ -85,7 +151,6 @@ class FdmCasZeroConflictTest {
                                 """{"code":"0","datas":{"signedTasks":[{"stuSignWid":"1","signInstanceWid":"99","signWid":"1","taskName":"本科生晚点名","senderUserName":"辅导员","singleTaskBeginTime":"$today 21:00","singleTaskEndTime":"$today 23:00","rateSignDate":"$today","late":"0"}],"unSignedTasks":[]}}""",
                             )
                         } else {
-                            // 模拟旧 MOD_AUTH_CAS 已失效
                             MockResponse().setResponseCode(200).setBody("""{"code":"0","datas":{"WEC-HASLOGIN":false}}""")
                         }
                     }
@@ -120,22 +185,12 @@ class FdmCasZeroConflictTest {
                 casTgc = "valid-tgc-888",
             ),
         )
-        val engine = SignInEngine(
-            store = store,
-            gatewayApi = LzuGatewayApi(baseUrl = gatewayServer.url("").toString().trimEnd('/')),
-            fdmApi = FdmApi(baseUrl = "$origin/wec-counselor-attendance-apps"),
-            locationResolver = object : SignLocationResolver {
-                override suspend fun resolve(fences: List<FdmFence>, mode: LocationMode) =
-                    ResolvedLocation(104.1563, 35.9432, "榆中校区", "真实定位", true)
-            },
-            photoProvider = object : PhotoProvider { override fun pickPhotoJpeg(mode: PhotoPickMode, fixedName: String) = null },
-            historySink = object : HistorySink { override suspend fun append(entry: SignHistoryEntry) {} },
-        )
+        val engine = buildEngine(store, origin)
 
         val outcome = engine.runSignIn("定时闹钟")
         assertTrue("Expected AlreadySigned after silent CASTGC renewal, got $outcome", outcome is SignRunOutcome.AlreadySigned)
         assertEquals("Zero-conflict CAS mode must NEVER call LZU gateway", 0, gatewayCalls.get())
-        assertEquals("fresh-cas-cookie", store.session.fdmModAuthCas)
+        assertEquals("fresh-cas-cookie", HeadlessCasRefresher.extractModAuthCasValue(store.session.fdmModAuthCas))
     }
 
     @Test
@@ -173,17 +228,7 @@ class FdmCasZeroConflictTest {
                 casTgc = "expired-tgc",
             ),
         )
-        val engine = SignInEngine(
-            store = store,
-            gatewayApi = LzuGatewayApi(baseUrl = gatewayServer.url("").toString().trimEnd('/')),
-            fdmApi = FdmApi(baseUrl = "$origin/wec-counselor-attendance-apps"),
-            locationResolver = object : SignLocationResolver {
-                override suspend fun resolve(fences: List<FdmFence>, mode: LocationMode) =
-                    ResolvedLocation(104.1563, 35.9432, "榆中校区", "真实定位", true)
-            },
-            photoProvider = object : PhotoProvider { override fun pickPhotoJpeg(mode: PhotoPickMode, fixedName: String) = null },
-            historySink = object : HistorySink { override suspend fun append(entry: SignHistoryEntry) {} },
-        )
+        val engine = buildEngine(store, origin)
 
         val outcome = engine.runSignIn("定时闹钟")
         assertTrue("Expected NeedCasRelogin, got $outcome", outcome is SignRunOutcome.NeedCasRelogin)
@@ -191,14 +236,14 @@ class FdmCasZeroConflictTest {
     }
 
     @Test
-    fun headlessCasRefresherRecoversExpiredSessionAndPersistsFreshCookies() = runTest {
+    fun headlessCasRefresherRecoversExpiredSessionWithNativeFlagAndPersistsFullBundle() = runTest {
         val origin = fdmServer.url("").toString().trimEnd('/')
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
         fdmServer.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val cookie = request.getHeader("Cookie").orEmpty()
-                return if (cookie.contains("MOD_AUTH_CAS=headless-fresh-999")) {
+                return if (cookie.contains("MOD_AUTH_CAS=headless-fresh-999") && cookie.contains("_WEU=weu-888")) {
                     MockResponse().setResponseCode(200).setBody(
                         """{"code":"0","datas":{"signedTasks":[{"stuSignWid":"1","signInstanceWid":"99","signWid":"1","taskName":"本科生晚点名","senderUserName":"辅导员","singleTaskBeginTime":"$today 21:00","singleTaskEndTime":"$today 23:00","rateSignDate":"$today","late":"0"}],"unSignedTasks":[]}}""",
                     )
@@ -210,36 +255,220 @@ class FdmCasZeroConflictTest {
 
         val store = MemStore(
             AuthSession(
+                id = "acc-single",
                 authMode = AuthMode.CAS_WEB_ZERO_CONFLICT,
                 fdmModAuthCas = "expired-old",
                 casTgc = "TGC=abc123; waf_tok=xyz",
             ),
         )
+        val sawPreserveNative = AtomicBoolean(false)
         val fakeRefresher = object : CasSessionRefresher {
-            override suspend fun refresh(ssoCookieBundle: String): Pair<String, String>? {
+            override suspend fun refresh(
+                ssoCookieBundle: String,
+                expiredModAuthCas: String,
+                preserveNativeCookies: Boolean,
+            ): CasRefreshResult {
+                sawPreserveNative.set(preserveNativeCookies)
+                assertEquals("expired-old", expiredModAuthCas)
                 val parsed = HeadlessCasRefresher.parseCookiePairs(ssoCookieBundle)
                 assertEquals("abc123", parsed["TGC"])
-                assertEquals("xyz", parsed["waf_tok"])
-                return "headless-fresh-999" to "TGC=abc123; waf_tok=refreshed"
+                return CasRefreshResult.Success(
+                    fdmCookieBundle = "MOD_AUTH_CAS=headless-fresh-999; _WEU=weu-888",
+                    ssoCookieSnapshot = """{"https://sso.lzu.edu.cn/":"TGC=abc123"}""",
+                    trace = "12-21 21:05 原生直通 续期成功",
+                )
             }
         }
 
-        val engine = SignInEngine(
-            store = store,
-            gatewayApi = LzuGatewayApi(baseUrl = gatewayServer.url("").toString().trimEnd('/')),
-            fdmApi = FdmApi(baseUrl = "$origin/wec-counselor-attendance-apps"),
-            locationResolver = object : SignLocationResolver {
-                override suspend fun resolve(fences: List<FdmFence>, mode: LocationMode) =
-                    ResolvedLocation(104.1563, 35.9432, "榆中校区", "真实定位", true)
-            },
-            photoProvider = object : PhotoProvider { override fun pickPhotoJpeg(mode: PhotoPickMode, fixedName: String) = null },
-            historySink = object : HistorySink { override suspend fun append(entry: SignHistoryEntry) {} },
-            casRefresher = fakeRefresher,
-        )
+        val engine = buildEngine(store, origin, casRefresher = fakeRefresher, clock = { 1_700_000_000_000L })
 
         val outcome = engine.runSignIn("定时闹钟")
         assertTrue("Expected AlreadySigned after headless refresh, got $outcome", outcome is SignRunOutcome.AlreadySigned)
-        assertEquals("headless-fresh-999", store.session.fdmModAuthCas)
-        assertEquals("TGC=abc123; waf_tok=refreshed", store.session.casTgc)
+        assertTrue("Single CAS account must use preserveNativeCookies=true", sawPreserveNative.get())
+        assertTrue(store.session.fdmModAuthCas.contains("MOD_AUTH_CAS=headless-fresh-999"))
+        assertTrue(store.session.fdmModAuthCas.contains("_WEU=weu-888"))
+        assertEquals(1_700_000_000_000L, store.session.lastSsoTouchAt)
+        assertTrue(store.session.lastRefreshDiagnostic.contains("原生直通"))
+    }
+
+    @Test
+    fun transientRefreshFailureDoesNotFalseAlertAsCasSessionExpired() = runTest {
+        val origin = fdmServer.url("").toString().trimEnd('/')
+        fdmServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(200).setBody("""{"code":"0","datas":{"WEC-HASLOGIN":false}}""")
+        }
+
+        val store = MemStore(
+            AuthSession(
+                id = "acc-1",
+                authMode = AuthMode.CAS_WEB_ZERO_CONFLICT,
+                fdmModAuthCas = "stale",
+                casTgc = "CASTGC=still-valid",
+            ),
+        )
+        val timeoutRefresher = object : CasSessionRefresher {
+            override suspend fun refresh(
+                ssoCookieBundle: String,
+                expiredModAuthCas: String,
+                preserveNativeCookies: Boolean,
+            ): CasRefreshResult = CasRefreshResult.TransientFailure(
+                reason = "等待跳转超时(25s)",
+                trace = "12-21 19:11 原生直通 等待跳转超时(25s) · 停留=sso.lzu.edu.cn/login",
+            )
+        }
+
+        val engine = buildEngine(store, origin, casRefresher = timeoutRefresher)
+
+        val health = engine.checkAccountHealth("acc-1")
+        assertTrue("Transient timeout must be treated as retryable network flake, got $health", health is AccountHealthResult.Unhealthy && health.isNetwork)
+
+        val signOutcome = engine.runSignIn("定时闹钟", "acc-1")
+        assertTrue("Transient timeout during sign-in must be retryable Failed, got $signOutcome", signOutcome is SignRunOutcome.Failed && signOutcome.shouldRetryLater)
+        assertTrue(store.session.lastRefreshDiagnostic.contains("等待跳转超时"))
+    }
+
+    @Test
+    fun confirmedLoginFormExpiredTriggersNeedCasRelogin() = runTest {
+        val origin = fdmServer.url("").toString().trimEnd('/')
+        fdmServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(200).setBody("""{"code":"0","datas":{"WEC-HASLOGIN":false}}""")
+        }
+
+        val store = MemStore(
+            AuthSession(
+                id = "acc-1",
+                authMode = AuthMode.CAS_WEB_ZERO_CONFLICT,
+                fdmModAuthCas = "stale",
+                casTgc = "CASTGC=dead",
+            ),
+        )
+        val expiredRefresher = object : CasSessionRefresher {
+            override suspend fun refresh(
+                ssoCookieBundle: String,
+                expiredModAuthCas: String,
+                preserveNativeCookies: Boolean,
+            ): CasRefreshResult = CasRefreshResult.SessionExpired(
+                trace = "12-21 19:11 原生直通 服务端返回登录页(sso.lzu.edu.cn/login)",
+            )
+        }
+
+        val engine = buildEngine(store, origin, casRefresher = expiredRefresher)
+        val health = engine.checkAccountHealth("acc-1")
+        assertTrue("Confirmed login form must yield NeedCasRelogin, got $health", health is AccountHealthResult.NeedCasRelogin)
+        assertTrue(store.session.lastRefreshDiagnostic.contains("服务端返回登录页"))
+    }
+
+    @Test
+    fun multiCasAccountsDisableNativeCookieSharingAndIsolateSnapshots() = runTest {
+        val origin = fdmServer.url("").toString().trimEnd('/')
+        fdmServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val cookie = request.getHeader("Cookie").orEmpty()
+                return if (cookie.contains("MOD_AUTH_CAS=multi-fresh")) {
+                    MockResponse().setResponseCode(200).setBody("""{"code":"0","datas":{"rows":[{"month":"2026-12"}]}}""")
+                } else {
+                    MockResponse().setResponseCode(200).setBody("""{"code":"0","datas":{"WEC-HASLOGIN":false}}""")
+                }
+            }
+        }
+
+        val store = MemStore(
+            AuthSession(id = "a1", authMode = AuthMode.CAS_WEB_ZERO_CONFLICT, fdmModAuthCas = "old1", casTgc = "CASTGC=t1"),
+            AuthSession(id = "a2", authMode = AuthMode.CAS_WEB_ZERO_CONFLICT, fdmModAuthCas = "old2", casTgc = "CASTGC=t2"),
+        )
+        val preserveSeen = AtomicBoolean(true)
+        val refresher = object : CasSessionRefresher {
+            override suspend fun refresh(
+                ssoCookieBundle: String,
+                expiredModAuthCas: String,
+                preserveNativeCookies: Boolean,
+            ): CasRefreshResult {
+                preserveSeen.set(preserveNativeCookies)
+                return CasRefreshResult.Success("MOD_AUTH_CAS=multi-fresh", ssoCookieBundle, "多号隔离 续期成功")
+            }
+        }
+
+        val engine = buildEngine(store, origin, casRefresher = refresher)
+        val res = engine.checkAccountHealth("a1")
+        assertTrue(res.isHealthy)
+        assertFalse("Multi-account CAS must set preserveNativeCookies=false for strict isolation", preserveSeen.get())
+    }
+
+    @Test
+    fun proactiveSsoKeepAliveRefreshesAfter4HoursAndStaysHealthyOnTransientTimeout() = runTest {
+        val origin = fdmServer.url("").toString().trimEnd('/')
+        fdmServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(200)
+                    .addHeader("Set-Cookie", "_WEU=rolled-weu-2; Path=/")
+                    .setBody("""{"code":"0","datas":{"rows":[{"month":"2026-12"}]}}""")
+        }
+
+        val baseTime = 1_700_000_000_000L
+        val fiveHoursLater = baseTime + 5L * 3600_000L
+
+        val store = MemStore(
+            AuthSession(
+                id = "acc-ka",
+                authMode = AuthMode.CAS_WEB_ZERO_CONFLICT,
+                fdmModAuthCas = "MOD_AUTH_CAS=alive-1",
+                casTgc = "CASTGC=tgc-alive",
+                lastSsoTouchAt = baseTime,
+            ),
+        )
+
+        val calls = AtomicInteger(0)
+        val flakyProactiveRefresher = object : CasSessionRefresher {
+            override suspend fun refresh(
+                ssoCookieBundle: String,
+                expiredModAuthCas: String,
+                preserveNativeCookies: Boolean,
+            ): CasRefreshResult {
+                calls.incrementAndGet()
+                return CasRefreshResult.TransientFailure("后台节流超时", "12-21 19:00 主动超时")
+            }
+        }
+
+        val engine = buildEngine(store, origin, casRefresher = flakyProactiveRefresher, clock = { fiveHoursLater })
+        val health = engine.keepAliveCasAccount("acc-ka")
+        assertTrue("Healthy fdm must remain Healthy even if proactive SSO touch times out", health.isHealthy)
+        assertEquals(1, calls.get())
+        // 服务端 Set-Cookie 滚动下发的 _WEU 也应自动同步写回
+        assertTrue(store.session.fdmModAuthCas.contains("_WEU=rolled-weu-2"))
+        assertTrue(store.session.lastRefreshDiagnostic.contains("主动续 SSO 暂缓"))
+    }
+
+    @Test
+    fun filterReplayableSsoCookiesDropsRiverSecurityPairsAndKeepsAuthTokens() {
+        val raw = mapOf(
+            "CASTGC" to "TGT-123456-lzu",
+            "JSESSIONID" to "node-sess-01",
+            "route" to "pool-a",
+            "eIsSPJ10aUmhO" to "qavEzm2zKelVzkVOCnst4fib3R0prs85eAbMtcllCx-DK1jmFnzNNpXznRdkZmIbA2i27VvTI81rtFII7DHGuzKjyxHupZJx4Lo523ss9N-s7",
+            "eIsSPJ10aUmhP" to "0tG8abcDynamicChallengeValueGeneratedEarlier",
+            "FSSBBIl1UgzbN7N80S" to "legacy-rs-seed",
+            "HWWAFSESID" to "waf-1",
+        )
+        val filtered = HeadlessCasRefresher.filterReplayableSsoCookies(raw)
+        assertEquals("TGT-123456-lzu", filtered["CASTGC"])
+        assertEquals("node-sess-01", filtered["JSESSIONID"])
+        assertEquals("pool-a", filtered["route"])
+        assertFalse(filtered.containsKey("eIsSPJ10aUmhO"))
+        assertFalse(filtered.containsKey("eIsSPJ10aUmhP"))
+        assertFalse(filtered.containsKey("FSSBBIl1UgzbN7N80S"))
+        assertFalse(filtered.containsKey("HWWAFSESID"))
+    }
+
+    @Test
+    fun decodeSsoSnapshotSupportsPathJsonAndLegacyFlatFormats() {
+        val jsonSnap = """{"https://sso.lzu.edu.cn/":"CASTGC=tgt1; route=r1","https://sso.lzu.edu.cn/login":"SESSION=s2"}"""
+        val decoded = HeadlessCasRefresher.decodeSsoSnapshot(jsonSnap)
+        assertEquals("tgt1", decoded["https://sso.lzu.edu.cn/"]?.get("CASTGC"))
+        assertEquals("s2", decoded["https://sso.lzu.edu.cn/login"]?.get("SESSION"))
+
+        val legacyBare = HeadlessCasRefresher.decodeSsoSnapshot("TGT-legacy-only")
+        assertEquals("TGT-legacy-only", legacyBare["https://sso.lzu.edu.cn/"]?.get("CASTGC"))
     }
 }

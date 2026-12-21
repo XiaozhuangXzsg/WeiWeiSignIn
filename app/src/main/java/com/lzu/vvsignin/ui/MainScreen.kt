@@ -534,10 +534,19 @@ private fun HomeTab(
                                     color = if (session.lastHealthOk) MaterialTheme.colorScheme.onPrimaryContainer else SignWarnOrange,
                                 )
                                 Text(
-                                    text = "每日静默体检 · 上次：$healthTimeStr",
+                                    text = "45分钟轻保活 + 每日体检 · 上次：$healthTimeStr",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
                                 )
+                                if (session.lastRefreshDiagnostic.isNotBlank()) {
+                                    Text(
+                                        text = session.lastRefreshDiagnostic,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.62f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                         TextButton(

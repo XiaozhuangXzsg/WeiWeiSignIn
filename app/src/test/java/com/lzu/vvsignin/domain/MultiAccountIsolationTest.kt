@@ -50,9 +50,23 @@ class MultiAccountIsolationTest {
         override suspend fun removeAccount(accountId: String) { list.removeAll { it.id == accountId } }
         override suspend fun updateTokens(loginToken: String, gatewayToken: String, studentName: String?) {}
         override suspend fun updateFdmCookies(modAuthCas: String, casTgc: String?, studentName: String?) {}
-        override suspend fun updateAccountFdmCookies(accountId: String, modAuthCas: String, casTgc: String?, studentName: String?) {
+        override suspend fun updateAccountFdmCookies(
+            accountId: String,
+            modAuthCas: String,
+            casTgc: String?,
+            studentName: String?,
+            ssoTouchAt: Long?,
+            diagnostic: String?,
+        ) {
             val idx = list.indexOfFirst { it.id == accountId }
-            if (idx >= 0) list[idx] = list[idx].copy(fdmModAuthCas = modAuthCas, casTgc = casTgc ?: list[idx].casTgc)
+            if (idx >= 0) {
+                list[idx] = list[idx].copy(
+                    fdmModAuthCas = modAuthCas,
+                    casTgc = casTgc ?: list[idx].casTgc,
+                    lastSsoTouchAt = ssoTouchAt ?: list[idx].lastSsoTouchAt,
+                    lastRefreshDiagnostic = diagnostic ?: list[idx].lastRefreshDiagnostic,
+                )
+            }
         }
         override suspend fun markSuccessDate(yyyyMmDd: String) {}
         override suspend fun markAccountSuccessDate(accountId: String, yyyyMmDd: String) {

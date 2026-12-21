@@ -87,6 +87,8 @@ data class AuthSession(
     val lastHealthCheckAt: Long = 0L,
     val lastHealthOk: Boolean = true,
     val lastHealthSummary: String = "等待首次账号状态检测",
+    val lastSsoTouchAt: Long = 0L,
+    val lastRefreshDiagnostic: String = "",
 ) {
     val isLoggedIn: Boolean
         get() = when (authMode) {
@@ -126,6 +128,8 @@ data class AppSettings(
     val lastHealthCheckAt: Long = 0L,
     val lastHealthOk: Boolean = true,
     val lastHealthSummary: String = "等待首次账号状态检测",
+    val lastSsoTouchAt: Long = 0L,
+    val lastRefreshDiagnostic: String = "",
 ) {
     val formattedScheduleTime: String
         get() = "%02d:%02d".format(scheduleHour, scheduleMinute)
@@ -171,7 +175,15 @@ interface CredentialStore {
         modAuthCas: String,
         casTgc: String? = null,
         studentName: String? = null,
+        ssoTouchAt: Long? = null,
+        diagnostic: String? = null,
     ) = updateFdmCookies(modAuthCas, casTgc, studentName)
+
+    suspend fun updateAccountCasDiagnostics(
+        accountId: String,
+        ssoTouchAt: Long? = null,
+        diagnostic: String,
+    ) {}
 
     suspend fun markAccountSuccessDate(accountId: String, yyyyMmDd: String) = markSuccessDate(yyyyMmDd)
 
@@ -419,12 +431,29 @@ class AppStore(
         modAuthCas: String,
         casTgc: String?,
         studentName: String?,
+        ssoTouchAt: Long?,
+        diagnostic: String?,
     ) {
         mutateAccount(accountId) { acc ->
             acc.copy(
                 fdmModAuthCas = modAuthCas,
                 casTgc = if (!casTgc.isNullOrBlank()) casTgc else acc.casTgc,
                 studentName = if (!studentName.isNullOrBlank()) studentName else acc.studentName,
+                lastSsoTouchAt = ssoTouchAt ?: acc.lastSsoTouchAt,
+                lastRefreshDiagnostic = diagnostic ?: acc.lastRefreshDiagnostic,
+            )
+        }
+    }
+
+    override suspend fun updateAccountCasDiagnostics(
+        accountId: String,
+        ssoTouchAt: Long?,
+        diagnostic: String,
+    ) {
+        mutateAccount(accountId) { acc ->
+            acc.copy(
+                lastSsoTouchAt = ssoTouchAt ?: acc.lastSsoTouchAt,
+                lastRefreshDiagnostic = diagnostic,
             )
         }
     }

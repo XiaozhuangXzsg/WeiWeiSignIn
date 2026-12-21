@@ -8,10 +8,10 @@ import com.lzu.vvsignin.data.storage.AuthMode
 import com.lzu.vvsignin.domain.AccountHealthResult
 
 /**
- * 极轻量 CAS 会话滑动保活任务（每 3 小时联网窗口触发一次）：
+ * 极轻量 CAS 会话双层保活任务（每 45 分钟联网窗口由系统合并触发一次）：
  * - 对每个已启用的零冲突 CAS 账号向 fdm.lzu.edu.cn 发一次 ~300B 只读探活（刷新 MOD_AUTH_CAS 滑动有效期）；
- * - 若 MOD_AUTH_CAS 恰好失效，自动触发后台无头 WebView 走官方 302 链无感换新；
- * - 全程静默不发打扰通知，全天总运行时间 ~1 秒，耗电几乎不可观测。
+ * - 每 4 小时主动走一次无头 WebView 轻触 sso.lzu.edu.cn 维持 CASTGC 活跃，若 fdm 失效则自动无感换新；
+ * - 临时超时/弱网波动绝不误报掉账号；全程静默不发打扰通知，全天总运行时间 <4 秒，耗电几乎不可观测。
  */
 class SessionKeepAliveWorker(
     appContext: Context,
@@ -28,7 +28,7 @@ class SessionKeepAliveWorker(
 
         val now = System.currentTimeMillis()
         for (acc in casAccounts) {
-            val health = c.engine.checkAccountHealth(acc.id)
+            val health = c.engine.keepAliveCasAccount(acc.id)
             val isNetFlake = health is AccountHealthResult.Unhealthy && health.isNetwork
             if (!isNetFlake) {
                 c.store.updateAccountHealth(acc.id, now, health.isHealthy, health.summary)
