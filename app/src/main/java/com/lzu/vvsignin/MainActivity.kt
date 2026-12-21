@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
@@ -55,6 +56,7 @@ class MainActivity : ComponentActivity() {
 
             VvSignInTheme(themeMode = settings.themeMode) {
                 Surface(modifier = Modifier.fillMaxSize()) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                     if (accounts.isEmpty() || !session.isLoggedIn) {
                         LoginScreen(
                             uiState = uiState,
@@ -77,7 +79,7 @@ class MainActivity : ComponentActivity() {
                             uiState = uiState,
                             permissionHealth = permissionHealth,
                             nextTriggerLabel = viewModel.nextTriggerLabel(settings),
-                            onRefreshPermissions = { permissionHealth = inspectPermissions(this) },
+                            onRefreshPermissions = { permissionHealth = inspectPermissions(this@MainActivity) },
                             onRefreshTasks = { viewModel.refreshTodayTasks() },
                             onRunManualSignIn = viewModel::runManualSignIn,
                             onRunManualSignInAll = viewModel::runManualSignInAllAccounts,
@@ -177,7 +179,7 @@ class MainActivity : ComponentActivity() {
                     // 零冲突 CAS 内置微信 UA 官方认证页（添加新号时强制清空旧 Cookie 防串号）
                     if (showCasWebDialog) {
                         CasWebLoginDialog(
-                            title = if (casAddingNewAccount) "添加隔离账号（零冲突 CAS）" else "刷新当前账号授权",
+                            title = if (casAddingNewAccount) "添加隔离账号" else "刷新当前账号授权",
                             clearCookiesFirst = true,
                             onDismiss = { showCasWebDialog = false },
                             onAuthenticated = { modAuthCas, casTgc ->
@@ -192,9 +194,10 @@ class MainActivity : ComponentActivity() {
                         UpdateDialog(
                             update = update,
                             downloadProgress = uiState.downloadProgress,
-                            onDownloadAndInstall = { viewModel.downloadAndInstallUpdate(this) },
+                            onDownloadAndInstall = { viewModel.downloadAndInstallUpdate(this@MainActivity) },
                             onDismiss = viewModel::dismissUpdateDialog,
                         )
+                    }
                     }
                 }
             }

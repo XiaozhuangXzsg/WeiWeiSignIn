@@ -1,10 +1,10 @@
 {
-  "latestVersion": "2.1.0",
-  "apkUrl": "https://github.com/XiaozhuangXzsg/WeiWeiSignIn/releases/download/v2.1.0/WeiWeiSignIn-v2.1.0.apk",
+  "latestVersion": "2.1.1",
+  "apkUrl": "https://github.com/XiaozhuangXzsg/WeiWeiSignIn/releases/download/v2.1.1/WeiWeiSignIn-v2.1.1.apk",
   "releasePageUrl": "https://github.com/XiaozhuangXzsg/WeiWeiSignIn/releases/latest",
-  "changelog": "1. 新增多账号彻底隔离登录：每账号独立加密存储、独立 CookieJar 零串号、独立照片目录，每晚串行自动打卡并汇总通知\n2. 新增 1×1 与高 1 宽 2（2×1）两款零耗电薇斯纳主题桌面小组件，实时显示今日签到进度并支持桌面一键手动签到\n3. 首页新增每秒实时自动打卡倒计时、每日账号健康静默体检与提前过期预警\n4. 新增每天低功耗静默检测 GitHub 新版本推送与首次打开 4 步交互式新手教程指引",
+  "changelog": "1. 彻底修复零冲突 CAS 登录点击后页面变暗卡死问题（修复 sso.lzu.edu.cn 移动端二次认证弹窗高度塌陷为 0px 被裁剪的问题，官方手机号码验证弹窗完整居中显示）\n2. 彻底修复 CAS 隔夜异常掉线：全路径加密保存 SSO Cookie 包 + 后台 0×0 无头系统 WebView 隔离续期（攻克 sso.lzu.edu.cn 瑞数 HTTP 412）+ 每 3 小时极轻量滑动保活\n3. 修复 CAS 登录页顶栏标题折行裁切与异步清 Cookie 竞态，全链路保持 100% 不顶掉官方兰大 App",
   "forceUpdate": false,
-  "noticeId": "2026-12-v2.1-multi-widget",
-  "noticeTitle": "薇薇签到 v2.1.0 现已发布",
-  "noticeBody": "新增多账号彻底隔离登录、1×1 与高 1 宽 2 零耗电桌面小组件、实时倒计时与每日账号体检，旧账号升级无缝保留！"
+  "noticeId": "2026-12-v2.1.1-cas-fix",
+  "noticeTitle": "薇薇签到 v2.1.1 重要修复",
+  "noticeBody": "已彻底修复 CAS 登录二次认证弹窗变暗卡住与隔夜掉线问题！更新后建议在首页点一次「刷新当前授权」即可享受长期自动续期保活。"
 }

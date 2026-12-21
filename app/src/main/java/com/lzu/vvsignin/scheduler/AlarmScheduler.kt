@@ -43,6 +43,7 @@ class AlarmScheduler(private val context: Context) {
 
         private const val WORK_UNIQUE_FALLBACK = "weiwei_daily_fallback_work"
         private const val WORK_UNIQUE_DAILY_MAINT = "weiwei_daily_maintenance_work"
+        private const val WORK_UNIQUE_SESSION_KEEPALIVE = "weiwei_cas_session_keepalive_work"
         private const val FALLBACK_OFFSET_MINUTES = 15
         private const val WORK_FALLBACK_OFFSET_MINUTES = 17
         val RETRY_DELAY_MINUTES = intArrayOf(3, 6, 10)
@@ -151,6 +152,16 @@ class AlarmScheduler(private val context: Context) {
             WORK_UNIQUE_DAILY_MAINT,
             ExistingPeriodicWorkPolicy.KEEP,
             request,
+        )
+
+        // 每 3 小时轻量滑动保活 MOD_AUTH_CAS（仅联网时由系统合并调度，防止隔夜空闲过期）
+        val keepAliveReq = PeriodicWorkRequestBuilder<SessionKeepAliveWorker>(3, TimeUnit.HOURS, 30, TimeUnit.MINUTES)
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            WORK_UNIQUE_SESSION_KEEPALIVE,
+            ExistingPeriodicWorkPolicy.KEEP,
+            keepAliveReq,
         )
     }
 

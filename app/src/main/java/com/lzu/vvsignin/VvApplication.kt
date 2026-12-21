@@ -2,6 +2,7 @@ package com.lzu.vvsignin
 
 import android.app.Application
 import com.lzu.vvsignin.data.network.FdmApi
+import com.lzu.vvsignin.data.network.HeadlessCasRefresher
 import com.lzu.vvsignin.data.network.LzuGatewayApi
 import com.lzu.vvsignin.data.storage.AppStore
 import com.lzu.vvsignin.data.storage.PhotoLibrary
@@ -25,6 +26,8 @@ class AppContainer(application: Application) {
     val scheduler = AlarmScheduler(application)
     val updateManager = UpdateManager()
 
+    val casRefresher = HeadlessCasRefresher(application)
+
     val engine = SignInEngine(
         store = store,
         gatewayApi = gatewayApi,
@@ -33,6 +36,7 @@ class AppContainer(application: Application) {
         photoProvider = photoLibrary,
         historySink = historyStore,
         fdmApiFactory = { FdmApi() },
+        casRefresher = casRefresher,
     )
 }
 

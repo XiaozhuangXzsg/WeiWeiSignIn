@@ -1,5 +1,6 @@
 package com.lzu.vvsignin.domain
 
+import com.lzu.vvsignin.data.network.CasSessionRefresher
 import com.lzu.vvsignin.data.network.FdmApi
 import com.lzu.vvsignin.data.network.LzuGatewayApi
 import com.lzu.vvsignin.data.network.model.FdmCategory
@@ -188,6 +189,7 @@ class SignInEngine(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val fdmApiFactory: (() -> FdmApi)? = null,
     private val interAccountDelayMs: () -> Long = { Random.nextLong(2_000L, 4_500L) },
+    private val casRefresher: CasSessionRefresher? = null,
 ) {
 
     private val runMutex = Mutex()
@@ -495,8 +497,23 @@ class SignInEngine(
 
         when (session.authMode) {
             AuthMode.CAS_WEB_ZERO_CONFLICT -> {
-                val (freshMod, freshTgc) = api.fdmLoginWithCasTgc(session.casTgc)
-                store.updateAccountFdmCookies(session.id, modAuthCas = freshMod, casTgc = freshTgc)
+                if (casRefresher != null) {
+                    val refreshed = if (session.casTgc.isNotBlank()) {
+                        casRefresher.refresh(session.casTgc)
+                    } else null
+                    if (refreshed != null) {
+                        val (freshMod, freshSsoBundle) = refreshed
+                        api.restoreModAuthCas(freshMod)
+                        store.updateAccountFdmCookies(session.id, modAuthCas = freshMod, casTgc = freshSsoBundle)
+                    } else {
+                        throw FdmApi.CasSessionExpiredException(
+                            "${session.displayName} 的 CAS 会话已过期，请打开薇薇签到点「刷新当前授权」补登（不影响兰大 App）",
+                        )
+                    }
+                } else {
+                    val (freshMod, freshTgc) = api.fdmLoginWithCasTgc(session.casTgc)
+                    store.updateAccountFdmCookies(session.id, modAuthCas = freshMod, casTgc = freshTgc)
+                }
             }
 
             AuthMode.LZU_GATEWAY -> {

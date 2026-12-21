@@ -1,6 +1,8 @@
 package com.lzu.vvsignin.domain
 
+import com.lzu.vvsignin.data.network.CasSessionRefresher
 import com.lzu.vvsignin.data.network.FdmApi
+import com.lzu.vvsignin.data.network.HeadlessCasRefresher
 import com.lzu.vvsignin.data.network.LzuGatewayApi
 import com.lzu.vvsignin.data.network.model.FdmFence
 import com.lzu.vvsignin.data.storage.AppSettings
@@ -186,5 +188,58 @@ class FdmCasZeroConflictTest {
         val outcome = engine.runSignIn("定时闹钟")
         assertTrue("Expected NeedCasRelogin, got $outcome", outcome is SignRunOutcome.NeedCasRelogin)
         assertEquals(0, gatewayCalls.get())
+    }
+
+    @Test
+    fun headlessCasRefresherRecoversExpiredSessionAndPersistsFreshCookies() = runTest {
+        val origin = fdmServer.url("").toString().trimEnd('/')
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+        fdmServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val cookie = request.getHeader("Cookie").orEmpty()
+                return if (cookie.contains("MOD_AUTH_CAS=headless-fresh-999")) {
+                    MockResponse().setResponseCode(200).setBody(
+                        """{"code":"0","datas":{"signedTasks":[{"stuSignWid":"1","signInstanceWid":"99","signWid":"1","taskName":"本科生晚点名","senderUserName":"辅导员","singleTaskBeginTime":"$today 21:00","singleTaskEndTime":"$today 23:00","rateSignDate":"$today","late":"0"}],"unSignedTasks":[]}}""",
+                    )
+                } else {
+                    MockResponse().setResponseCode(200).setBody("""{"code":"0","datas":{"WEC-HASLOGIN":false}}""")
+                }
+            }
+        }
+
+        val store = MemStore(
+            AuthSession(
+                authMode = AuthMode.CAS_WEB_ZERO_CONFLICT,
+                fdmModAuthCas = "expired-old",
+                casTgc = "TGC=abc123; waf_tok=xyz",
+            ),
+        )
+        val fakeRefresher = object : CasSessionRefresher {
+            override suspend fun refresh(ssoCookieBundle: String): Pair<String, String>? {
+                val parsed = HeadlessCasRefresher.parseCookiePairs(ssoCookieBundle)
+                assertEquals("abc123", parsed["TGC"])
+                assertEquals("xyz", parsed["waf_tok"])
+                return "headless-fresh-999" to "TGC=abc123; waf_tok=refreshed"
+            }
+        }
+
+        val engine = SignInEngine(
+            store = store,
+            gatewayApi = LzuGatewayApi(baseUrl = gatewayServer.url("").toString().trimEnd('/')),
+            fdmApi = FdmApi(baseUrl = "$origin/wec-counselor-attendance-apps"),
+            locationResolver = object : SignLocationResolver {
+                override suspend fun resolve(fences: List<FdmFence>, mode: LocationMode) =
+                    ResolvedLocation(104.1563, 35.9432, "榆中校区", "真实定位", true)
+            },
+            photoProvider = object : PhotoProvider { override fun pickPhotoJpeg(mode: PhotoPickMode, fixedName: String) = null },
+            historySink = object : HistorySink { override suspend fun append(entry: SignHistoryEntry) {} },
+            casRefresher = fakeRefresher,
+        )
+
+        val outcome = engine.runSignIn("定时闹钟")
+        assertTrue("Expected AlreadySigned after headless refresh, got $outcome", outcome is SignRunOutcome.AlreadySigned)
+        assertEquals("headless-fresh-999", store.session.fdmModAuthCas)
+        assertEquals("TGC=abc123; waf_tok=refreshed", store.session.casTgc)
     }
 }
