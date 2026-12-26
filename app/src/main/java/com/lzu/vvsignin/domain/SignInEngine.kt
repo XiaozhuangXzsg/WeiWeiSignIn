@@ -216,12 +216,13 @@ class SignInEngine(
     /**
      * CAS 账号双层低功耗保活：
      * 1) 轻量只读探活 fdm.lzu.edu.cn（刷新 MOD_AUTH_CAS 滑动窗口，失效自动走无头续期）；
-     * 2) 若距上次 SSO 续票已达 proactiveSsoIntervalMs（默认 4 小时），主动走一次无头轻触维持 CASTGC 活跃；
-     *    主动轻触遇临时超时/网络受阻绝不降级当前已健康的 fdm 状态。
+     * 2) 若距上次 SSO 续票已达 proactiveSsoIntervalMs（默认 70 分钟，稳稳压在 CAS 2 小时空闲超时内），
+     *    主动走一次原生无头 WebView 轻触 sso.lzu.edu.cn 同步续命 CASTGC 并滚换 MOD_AUTH_CAS；
+     * 3) 绝不用普通 fdm 探活覆盖掉上一次 SSO 续期诊断，完整保留可观测性。
      */
     suspend fun keepAliveCasAccount(
         accountId: String,
-        proactiveSsoIntervalMs: Long = 4L * 3600_000L,
+        proactiveSsoIntervalMs: Long = 50L * 60_000L,
     ): AccountHealthResult = runMutex.withLock {
         val account = resolveAccount(accountId)
             ?: return@withLock AccountHealthResult.Unhealthy("当前尚未登录，请先授权账号")
@@ -234,7 +235,12 @@ class SignInEngine(
         val now = clock()
         val elapsedSinceSso = now - latest.lastSsoTouchAt
         if (latest.lastSsoTouchAt > 0L && elapsedSinceSso < proactiveSsoIntervalMs) {
-            val diag = "${HeadlessCasRefresher.formatDiagTime(now)} fdm 探活正常"
+            val prevSsoPart = latest.lastRefreshDiagnostic.substringAfter(" | ", latest.lastRefreshDiagnostic)
+            val diag = if (prevSsoPart.isNotBlank() && !prevSsoPart.startsWith("fdm探活")) {
+                "fdm探活正常(${HeadlessCasRefresher.formatDiagTime(now)}) | $prevSsoPart"
+            } else {
+                "fdm探活正常(${HeadlessCasRefresher.formatDiagTime(now)})"
+            }
             store.updateAccountCasDiagnostics(latest.id, diagnostic = diag)
             return@withLock initial
         }
@@ -253,7 +259,7 @@ class SignInEngine(
                     modAuthCas = res.fdmCookieBundle,
                     casTgc = res.ssoCookieSnapshot,
                     ssoTouchAt = now,
-                    diagnostic = "主动双保活 · ${res.trace}",
+                    diagnostic = "55m双保活成功 · ${res.trace}",
                 )
                 initial
             }
@@ -261,17 +267,19 @@ class SignInEngine(
             is CasRefreshResult.TransientFailure -> {
                 store.updateAccountCasDiagnostics(
                     accountId = latest.id,
-                    diagnostic = "fdm 正常，主动续 SSO 暂缓(${res.reason})",
+                    diagnostic = "fdm正常(${HeadlessCasRefresher.formatDiagTime(now)}) | 主动SSO暂缓(${res.reason})",
                 )
                 initial
             }
 
             is CasRefreshResult.SessionExpired -> {
+                // 记录 SSO 失效时间戳并短暂冷却，避免反复空撞登录页；同时明确提示 fdm 仍可用但需抽空刷新
                 store.updateAccountCasDiagnostics(
                     accountId = latest.id,
-                    diagnostic = "fdm 仍可用，但 SSO 已要求重登(${res.trace})",
+                    ssoTouchAt = now,
+                    diagnostic = "fdm仍可用但SSO已过期 · ${res.trace}",
                 )
-                AccountHealthResult.Healthy("${latest.authMode.badge} · 建议抽空刷新授权")
+                AccountHealthResult.Healthy("${latest.authMode.badge} · SSO已过期建议刷新")
             }
         }
     }

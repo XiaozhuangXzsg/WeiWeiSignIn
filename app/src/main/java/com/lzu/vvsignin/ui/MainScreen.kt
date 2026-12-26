@@ -534,7 +534,7 @@ private fun HomeTab(
                                     color = if (session.lastHealthOk) MaterialTheme.colorScheme.onPrimaryContainer else SignWarnOrange,
                                 )
                                 Text(
-                                    text = "45分钟轻保活 + 每日体检 · 上次：$healthTimeStr",
+                                    text = "55分钟精准双保活 + 每日体检 · 上次：$healthTimeStr",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
                                 )

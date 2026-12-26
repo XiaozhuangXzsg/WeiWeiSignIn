@@ -11,4 +11,9 @@
 *.jks
 *.keystore
 *.apk
+windows/**/bin/
+windows/**/obj/
+windows/publish/
+*.exe
+
 

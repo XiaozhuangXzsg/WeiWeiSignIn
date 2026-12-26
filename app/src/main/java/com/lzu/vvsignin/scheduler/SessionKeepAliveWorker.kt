@@ -21,6 +21,10 @@ class SessionKeepAliveWorker(
     override suspend fun doWork(): Result {
         val app = applicationContext as? VvApplication ?: return Result.success()
         val c = app.container
+        // 作为兜底 Worker，同步续约 75 分钟精准保活闹钟，双保险防断链
+        if (c.store.getSettings().autoEnabled) {
+            c.scheduler.scheduleNextCasKeepAlive()
+        }
         val casAccounts = c.store.listAccounts().filter {
             it.isLoggedIn && it.autoEnabled && it.authMode == AuthMode.CAS_WEB_ZERO_CONFLICT
         }

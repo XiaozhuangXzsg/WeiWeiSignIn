@@ -407,7 +407,7 @@ class FdmCasZeroConflictTest {
         }
 
         val baseTime = 1_700_000_000_000L
-        val fiveHoursLater = baseTime + 5L * 3600_000L
+        val eightyMinsLater = baseTime + 80L * 60_000L
 
         val store = MemStore(
             AuthSession(
@@ -431,13 +431,53 @@ class FdmCasZeroConflictTest {
             }
         }
 
-        val engine = buildEngine(store, origin, casRefresher = flakyProactiveRefresher, clock = { fiveHoursLater })
+        val engine = buildEngine(store, origin, casRefresher = flakyProactiveRefresher, clock = { eightyMinsLater })
         val health = engine.keepAliveCasAccount("acc-ka")
         assertTrue("Healthy fdm must remain Healthy even if proactive SSO touch times out", health.isHealthy)
         assertEquals(1, calls.get())
         // 服务端 Set-Cookie 滚动下发的 _WEU 也应自动同步写回
         assertTrue(store.session.fdmModAuthCas.contains("_WEU=rolled-weu-2"))
-        assertTrue(store.session.lastRefreshDiagnostic.contains("主动续 SSO 暂缓"))
+        assertTrue(store.session.lastRefreshDiagnostic.contains("主动SSO暂缓"))
+    }
+
+    @Test
+    fun fdmProbeWithin70MinutesPreservesPreviousSsoDiagnostic() = runTest {
+        val origin = fdmServer.url("").toString().trimEnd('/')
+        fdmServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(200).setBody("""{"code":"0","datas":{"rows":[{"month":"2026-12"}]}}""")
+        }
+
+        val baseTime = 1_700_000_000_000L
+        val thirtyMinsLater = baseTime + 30L * 60_000L
+        val store = MemStore(
+            AuthSession(
+                id = "acc-diag",
+                authMode = AuthMode.CAS_WEB_ZERO_CONFLICT,
+                fdmModAuthCas = "MOD_AUTH_CAS=alive-diag",
+                casTgc = "CASTGC=ok",
+                lastSsoTouchAt = baseTime,
+                lastRefreshDiagnostic = "55m双保活成功 · 12-26 20:00 原生直通 续期成功",
+            ),
+        )
+
+        val calls = AtomicInteger(0)
+        val unusedRefresher = object : CasSessionRefresher {
+            override suspend fun refresh(
+                ssoCookieBundle: String,
+                expiredModAuthCas: String,
+                preserveNativeCookies: Boolean,
+            ): CasRefreshResult {
+                calls.incrementAndGet()
+                return CasRefreshResult.SessionExpired("should not run")
+            }
+        }
+
+        val engine = buildEngine(store, origin, casRefresher = unusedRefresher, clock = { thirtyMinsLater })
+        val health = engine.keepAliveCasAccount("acc-diag")
+        assertTrue(health.isHealthy)
+        assertEquals(0, calls.get())
+        assertTrue("Previous SSO trace must NOT be wiped by fdm probe", store.session.lastRefreshDiagnostic.contains("55m双保活成功"))
     }
 
     @Test

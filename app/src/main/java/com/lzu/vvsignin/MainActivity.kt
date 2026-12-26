@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -153,10 +154,19 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    // 添加新网关隔离账号全屏弹窗
+                    // 添加新网关隔离账号全屏弹窗（等待登录真正成功后自动关闭，避免吞掉短信验证步骤）
                     if (showAddGatewayDialog) {
+                        val initialTick = remember { uiState.gatewayLoginSuccessTick }
+                        LaunchedEffect(uiState.gatewayLoginSuccessTick) {
+                            if (uiState.gatewayLoginSuccessTick > initialTick) {
+                                showAddGatewayDialog = false
+                            }
+                        }
                         Dialog(
-                            onDismissRequest = { showAddGatewayDialog = false },
+                            onDismissRequest = {
+                                viewModel.cancelSmsStep()
+                                showAddGatewayDialog = false
+                            },
                             properties = DialogProperties(usePlatformDefaultWidth = false),
                         ) {
                             Surface(modifier = Modifier.fillMaxSize()) {
@@ -169,13 +179,11 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onLoginGateway = { u, p, os ->
                                         viewModel.loginGateway(u, p, os, addAsNewAccount = true)
-                                        showAddGatewayDialog = false
                                     },
                                     onVerifySms = viewModel::verifySmsCode,
                                     onResendSms = viewModel::resendSmsCode,
                                     onCancelSms = {
                                         viewModel.cancelSmsStep()
-                                        showAddGatewayDialog = false
                                     },
                                     onOpenDisclaimer = { showManualDisclaimer = true },
                                 )

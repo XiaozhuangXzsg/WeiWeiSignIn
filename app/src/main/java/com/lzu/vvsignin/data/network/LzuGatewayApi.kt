@@ -117,11 +117,12 @@ class LzuGatewayApi(
         deviceId: String,
         sessionId: String,
         captcha: String,
+        appOs: Int = 1,
     ): GatewayLoginResult = withContext(Dispatchers.IO) {
         val form = FormBody.Builder()
             .add("deviceId", deviceId)
             .add("sessionId", sessionId)
-            .add("appOs", "1")
+            .add("appOs", appOs.coerceIn(1, 2).toString())
             .add("captcha", captcha.trim())
             .build()
         val req = Request.Builder()

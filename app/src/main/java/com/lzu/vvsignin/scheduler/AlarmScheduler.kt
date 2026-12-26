@@ -33,13 +33,16 @@ class AlarmScheduler(private val context: Context) {
         const val ACTION_PRIMARY = "com.lzu.vvsignin.ACTION_SIGNIN_PRIMARY"
         const val ACTION_FALLBACK = "com.lzu.vvsignin.ACTION_SIGNIN_FALLBACK"
         const val ACTION_RETRY = "com.lzu.vvsignin.ACTION_SIGNIN_RETRY"
+        const val ACTION_CAS_KEEPALIVE = "com.lzu.vvsignin.ACTION_CAS_KEEPALIVE"
         const val EXTRA_TRIGGER_KIND = "trigger_kind"
         const val EXTRA_RETRY_ATTEMPT = "retry_attempt"
 
         private const val REQ_PRIMARY = 3001
         private const val REQ_FALLBACK = 3002
         private const val REQ_RETRY = 3003
+        private const val REQ_CAS_KEEPALIVE = 3004
         private const val REQ_SHOW_APP = 3009
+        const val CAS_KEEPALIVE_INTERVAL_MINUTES = 55L
 
         private const val WORK_UNIQUE_FALLBACK = "weiwei_daily_fallback_work"
         private const val WORK_UNIQUE_DAILY_MAINT = "weiwei_daily_maintenance_work"
@@ -154,7 +157,7 @@ class AlarmScheduler(private val context: Context) {
             request,
         )
 
-        // 每 45 分钟轻量滑动保活 fdm MOD_AUTH_CAS + 每 4 小时主动续命 SSO（UPDATE 策略确保覆盖旧版 3h 周期）
+        // 每 45 分钟 WorkManager 兜底保活（防进程强杀后链式闹钟丢失）
         val keepAliveReq = PeriodicWorkRequestBuilder<SessionKeepAliveWorker>(45, TimeUnit.MINUTES, 15, TimeUnit.MINUTES)
             .setConstraints(constraints)
             .build()
@@ -163,6 +166,27 @@ class AlarmScheduler(private val context: Context) {
             ExistingPeriodicWorkPolicy.UPDATE,
             keepAliveReq,
         )
+
+        // 主保活：75 分钟 AlarmManager.setExactAndAllowWhileIdle 精准唤醒（无闹钟图标，彻底绕开 ColorOS JobScheduler 3~5h 延迟）
+        scheduleNextCasKeepAlive()
+    }
+
+    /**
+     * 预约下一次 75 分钟精准轻量 CAS 双保活闹钟（无状态栏闹钟图标，Doze 白名单下夜间亦可准点唤醒，
+     * 把 SSO 续命稳稳压在兰大 CAS 2 小时空闲超时窗口以内）。
+     */
+    fun scheduleNextCasKeepAlive(delayMinutes: Long = CAS_KEEPALIVE_INTERVAL_MINUTES) {
+        val triggerAt = System.currentTimeMillis() + delayMinutes.coerceAtLeast(15L) * 60_000L
+        val pi = buildAlarmPendingIntent(ACTION_CAS_KEEPALIVE, REQ_CAS_KEEPALIVE, "CAS精准保活", 0)
+        if (canScheduleExact()) {
+            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        } else {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        }
+    }
+
+    fun cancelCasKeepAlive() {
+        alarmManager.cancel(buildAlarmPendingIntent(ACTION_CAS_KEEPALIVE, REQ_CAS_KEEPALIVE, "CAS精准保活", 0))
     }
 
     fun syncKeepAliveService(settings: AppSettings) {
@@ -195,6 +219,7 @@ class AlarmScheduler(private val context: Context) {
         alarmManager.cancel(buildAlarmPendingIntent(ACTION_PRIMARY, REQ_PRIMARY, "定时闹钟", 0))
         alarmManager.cancel(buildAlarmPendingIntent(ACTION_FALLBACK, REQ_FALLBACK, "兜底闹钟", 0))
         alarmManager.cancel(buildAlarmPendingIntent(ACTION_RETRY, REQ_RETRY, "失败重试", 1))
+        cancelCasKeepAlive()
         WorkManager.getInstance(context).cancelUniqueWork(WORK_UNIQUE_FALLBACK)
         runCatching { context.stopService(Intent(context, KeepAliveService::class.java)) }
     }

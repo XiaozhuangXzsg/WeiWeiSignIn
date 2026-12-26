@@ -38,8 +38,10 @@ data class MainUiState(
     val loginError: String = "",
     val pendingUsername: String = "",
     val pendingPassword: String = "",
+    val pendingDeviceId: String = "",
     val pendingAppOs: Int = 1,
     val pendingAddAsNewAccount: Boolean = false,
+    val gatewayLoginSuccessTick: Int = 0,
     val smsSessionId: String? = null,
     val smsCountdownSec: Int = 0,
     val isRunningAction: Boolean = false,
@@ -254,18 +256,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
+            val existingSame = c.store.listAccounts().firstOrNull { it.username == user }
+            val devId = existingSame?.deviceId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
             _uiState.update {
                 it.copy(
                     isLoggingIn = true,
                     loginError = "",
                     pendingUsername = user,
                     pendingPassword = password,
+                    pendingDeviceId = devId,
                     pendingAppOs = appOs,
                     pendingAddAsNewAccount = addAsNewAccount,
                 )
             }
-            val existingSame = c.store.listAccounts().firstOrNull { it.username == user }
-            val devId = existingSame?.deviceId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
             when (val res = c.gatewayApi.loginV2(user, password, devId, appOs = appOs)) {
                 is GatewayLoginResult.Success -> {
                     completeGatewayLogin(user, password, devId, appOs, res.loginToken, res.gatewayToken, existingSame?.id)
@@ -289,12 +292,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resendSmsCode() {
-        val sid = _uiState.value.smsSessionId ?: return
-        if (_uiState.value.smsCountdownSec > 0) return
+        val state = _uiState.value
+        val sid = state.smsSessionId ?: return
+        if (state.smsCountdownSec > 0) return
         viewModelScope.launch {
-            val user = _uiState.value.pendingUsername
-            val devId = c.store.listAccounts().firstOrNull { it.username == user }?.deviceId
-                ?.takeIf { it.isNotBlank() } ?: c.store.ensureDeviceId()
+            val devId = state.pendingDeviceId.ifBlank {
+                c.store.listAccounts().firstOrNull { it.username == state.pendingUsername }?.deviceId
+                    ?.takeIf { it.isNotBlank() } ?: c.store.ensureDeviceId()
+            }
             sendSmsCodeInternal(devId, sid)
         }
     }
@@ -331,8 +336,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isLoggingIn = true, loginError = "") }
             val state = _uiState.value
             val existingSame = c.store.listAccounts().firstOrNull { it.username == state.pendingUsername }
-            val devId = existingSame?.deviceId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
-            when (val res = c.gatewayApi.verifyPhoneCaptcha(devId, sid, code)) {
+            val devId = state.pendingDeviceId.ifBlank {
+                existingSame?.deviceId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            }
+            when (val res = c.gatewayApi.verifyPhoneCaptcha(devId, sid, code, appOs = state.pendingAppOs)) {
                 is GatewayLoginResult.Success -> {
                     completeGatewayLogin(
                         state.pendingUsername,
@@ -356,7 +363,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelSmsStep() {
         smsTimerJob?.cancel()
-        _uiState.update { it.copy(smsSessionId = null, smsCountdownSec = 0, loginError = "") }
+        _uiState.update {
+            it.copy(
+                smsSessionId = null,
+                smsCountdownSec = 0,
+                pendingDeviceId = "",
+                loginError = "",
+            )
+        }
     }
 
     private suspend fun completeGatewayLogin(
@@ -396,6 +410,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 smsSessionId = null,
                 smsCountdownSec = 0,
                 pendingPassword = "",
+                pendingDeviceId = "",
+                gatewayLoginSuccessTick = it.gatewayLoginSuccessTick + 1,
                 loginError = "",
                 snackbarMessage = "网关登录成功（${account.displayName}），已开启每晚 ${curSettings.formattedScheduleTime} 静默打卡",
             )
