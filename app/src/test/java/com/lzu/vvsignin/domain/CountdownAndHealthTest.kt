@@ -55,6 +55,29 @@ class CountdownAndHealthTest {
         val remNextDay = AlarmScheduler.computeCountdownMillis(21, 5, afterSign)
         assertEquals((23L * 3600L + 55L * 60L) * 1000L, remNextDay)
         assertEquals("23小时 55分 00秒", AlarmScheduler.formatCountdown(remNextDay))
+
+        // 距目标仅剩 3 秒时仍应命中今晚而非跳到次日
+        val threeSecBefore = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 20, 21, 4, 57)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        assertEquals(3_000L, AlarmScheduler.computeCountdownMillis(21, 5, threeSecBefore))
+    }
+
+    @Test
+    fun upcomingWindowComputesAutoDeferralForLaterCollegeStartTime() {
+        val nowAt2105 = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 28, 21, 5, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val beginAt2130 = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 28, 21, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val trigger = AlarmScheduler.computeUpcomingTriggerAtMillis(beginAt2130, nowAt2105)
+        assertEquals(beginAt2130 + AlarmScheduler.UPCOMING_OFFSET_MS, trigger)
+        // 已过开始时间不应误排
+        assertEquals(null, AlarmScheduler.computeUpcomingTriggerAtMillis(nowAt2105 - 60_000L, nowAt2105))
     }
 
     @Test

@@ -89,6 +89,7 @@ class MainActivity : ComponentActivity() {
                             nextTriggerLabel = viewModel.nextTriggerLabel(settings),
                             onRefreshPermissions = { permissionHealth = inspectPermissions(this@MainActivity) },
                             onRefreshTasks = { viewModel.refreshTodayTasks() },
+                            onCountdownZero = viewModel::onCountdownReachedZero,
                             onRunManualSignIn = viewModel::runManualSignIn,
                             onRunManualSignInAll = viewModel::runManualSignInAllAccounts,
                             onCheckAccountHealth = { viewModel.checkAccountHealthNow(silent = false) },
@@ -222,5 +223,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         permissionHealth = inspectPermissions(this)
+        viewModel.ensureScheduleSynced()
     }
 }

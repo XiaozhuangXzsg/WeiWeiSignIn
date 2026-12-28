@@ -16,6 +16,11 @@ class FallbackCheckWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
 
+    companion object {
+        const val KEY_TRIGGER_SOURCE = "trigger_source"
+        const val KEY_SKIP_SIGNED = "skip_signed"
+    }
+
     override suspend fun doWork(): Result {
         val app = applicationContext as? VvApplication ?: return Result.success()
         val c = app.container
@@ -25,12 +30,19 @@ class FallbackCheckWorker(
 
         c.scheduler.scheduleDaily(settings)
 
+        val source = inputData.getString(KEY_TRIGGER_SOURCE) ?: "WorkManager兜底"
+        val skipSigned = inputData.getBoolean(KEY_SKIP_SIGNED, true)
+
         SignInWidgetUpdater.refreshAll(applicationContext, isRunning = true)
         val report = c.engine.runSignInForAllEnabled(
-            triggerSource = "WorkManager兜底",
-            skipAlreadySignedToday = true,
+            triggerSource = source,
+            skipAlreadySignedToday = skipSigned,
         )
         SignInWidgetUpdater.refreshAll(applicationContext, isRunning = false)
+
+        report.earliestUpcomingBeginAtMillis?.let { upcomingAt ->
+            c.scheduler.scheduleUpcomingWindow(upcomingAt)
+        }
 
         if (report.items.isEmpty()) return Result.success()
 

@@ -51,6 +51,9 @@ data class FdmTask(
     val rateSignDate: String,
     val isLate: Boolean,
 ) {
+    val beginTimeMillis: Long?
+        get() = fdmTimeFmt.get()?.let { fmt -> runCatching { fmt.parse(beginTime)?.time }.getOrNull() }
+
     fun isInSignWindow(nowMillis: Long = System.currentTimeMillis()): Boolean {
         val fmt = fdmTimeFmt.get() ?: return false
         val begin = runCatching { fmt.parse(beginTime)?.time }.getOrNull() ?: return false

@@ -83,6 +83,11 @@ class SignInRunnerService : Service() {
                     false
                 }
 
+                // 若发现有账号晚点名时段尚未开始（例如 21:30 才开签），自动预约开签后 90 秒精准补签
+                report.earliestUpcomingBeginAtMillis?.let { upcomingAt ->
+                    c.scheduler.scheduleUpcomingWindow(upcomingAt)
+                }
+
                 val overall = report.overallStatus
                 val shouldNotify = forceNotify || when (overall) {
                     SignLogStatus.SUCCESS -> settings.notifyOnSuccess

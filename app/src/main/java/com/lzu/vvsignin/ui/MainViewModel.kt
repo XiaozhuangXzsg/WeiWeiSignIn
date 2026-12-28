@@ -129,6 +129,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun nextTriggerLabel(curSettings: AppSettings): String =
         c.scheduler.formatNextTriggerLabel(curSettings)
 
+    private var lastCountdownTriggerAt: Long = 0L
+
+    /** 回到前台（尤其是刚授完“精确闹钟”或电池白名单返回）时自愈同步底层闹钟 */
+    fun ensureScheduleSynced() {
+        viewModelScope.launch {
+            val accs = c.store.listAccounts()
+            val curSettings = c.store.getSettings()
+            if (accs.isNotEmpty() && curSettings.autoEnabled) {
+                c.scheduler.scheduleDaily(curSettings)
+            }
+        }
+    }
+
+    /**
+     * 前台倒计时归零瞬间兜底：先等待 8 秒给系统 AlarmManager 优先触发；
+     * 若 8 秒后仍有今日未签的自动账号（例如 ROM 延迟或吞掉了闹钟），直接在前台准点补签。
+     */
+    fun onCountdownReachedZero() {
+        val now = System.currentTimeMillis()
+        if (now - lastCountdownTriggerAt < 45_000L) return
+        lastCountdownTriggerAt = now
+        viewModelScope.launch {
+            val curSettings = c.store.getSettings()
+            if (!curSettings.autoEnabled) return@launch
+            val waitMs = (curSettings.randomJitterSeconds.coerceAtLeast(0) * 1000L + 8_000L).coerceAtMost(35_000L)
+            delay(waitMs)
+            val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+            val pending = c.store.listAccounts().filter { it.isLoggedIn && it.autoEnabled && it.lastSuccessDate != today }
+            if (pending.isEmpty()) {
+                refreshTodayTasks()
+                return@launch
+            }
+            _uiState.update { it.copy(isRunningAction = true, todayTasksHint = "已到预定时间，正在自动执行准点签到...") }
+            SignInWidgetUpdater.refreshAllAsync(getApplication(), isRunning = true)
+            val report = c.engine.runSignInForAllEnabled("准点自动补触", skipAlreadySignedToday = true)
+            SignInWidgetUpdater.refreshAllAsync(getApplication(), isRunning = false)
+            report.earliestUpcomingBeginAtMillis?.let { c.scheduler.scheduleUpcomingWindow(it) }
+            if (report.items.isNotEmpty()) {
+                val overall = report.overallStatus
+                if (overall == com.lzu.vvsignin.data.storage.SignLogStatus.SUCCESS && curSettings.notifyOnSuccess ||
+                    report.hasAlert
+                ) {
+                    c.localNotifier.notifyResult(overall, report.notificationTitle, report.notificationSummary)
+                    c.remoteNotifier.sendIfConfigured(curSettings, report.notificationTitle, report.notificationSummary, overall)
+                }
+            }
+            val curId = c.store.getSession().id
+            val tasks = c.engine.fetchTodayTasks(curId).getOrElse { _uiState.value.todayTasks }
+            _uiState.update {
+                it.copy(
+                    isRunningAction = false,
+                    todayTasks = tasks,
+                    todayTasksHint = if (report.items.isEmpty()) "今日已全部签到" else report.notificationSummary,
+                    snackbarMessage = if (report.items.isEmpty()) null else report.notificationTitle,
+                )
+            }
+        }
+    }
+
     /** 切换当前展示的隔离账号 */
     fun switchAccount(accountId: String) {
         viewModelScope.launch {

@@ -177,6 +177,7 @@ fun MainScreen(
     nextTriggerLabel: String,
     onRefreshPermissions: () -> Unit,
     onRefreshTasks: () -> Unit,
+    onCountdownZero: () -> Unit = {},
     onRunManualSignIn: () -> Unit,
     onRunManualSignInAll: () -> Unit,
     onCheckAccountHealth: () -> Unit,
@@ -306,6 +307,7 @@ fun MainScreen(
                     onToggleAuto = { enabled -> onUpdateSettings { it.copy(autoEnabled = enabled) } },
                     onRefreshPermissions = onRefreshPermissions,
                     onRefreshTasks = onRefreshTasks,
+                    onCountdownZero = onCountdownZero,
                     onRunManualSignIn = onRunManualSignIn,
                     onRunManualSignInAll = onRunManualSignInAll,
                     onCheckAccountHealth = onCheckAccountHealth,
@@ -368,6 +370,7 @@ private fun HomeTab(
     onToggleAuto: (Boolean) -> Unit,
     onRefreshPermissions: () -> Unit,
     onRefreshTasks: () -> Unit,
+    onCountdownZero: () -> Unit,
     onRunManualSignIn: () -> Unit,
     onRunManualSignInAll: () -> Unit,
     onCheckAccountHealth: () -> Unit,
@@ -386,12 +389,19 @@ private fun HomeTab(
         )
     }
     LaunchedEffect(settings.autoEnabled, settings.scheduleHour, settings.scheduleMinute) {
+        var prevRem = remainingMs
         while (settings.autoEnabled) {
-            remainingMs = AlarmScheduler.computeCountdownMillis(
+            val curRem = AlarmScheduler.computeCountdownMillis(
                 settings.scheduleHour,
                 settings.scheduleMinute,
                 System.currentTimeMillis(),
             )
+            remainingMs = curRem
+            // 检测倒计时恰好跨越 00:00:00 进入次日，立即通知 ViewModel 兜底校验并准点补签
+            if (prevRem in 1L..5_000L && curRem > 3_600_000L) {
+                onCountdownZero()
+            }
+            prevRem = curRem
             delay(1_000L)
         }
     }

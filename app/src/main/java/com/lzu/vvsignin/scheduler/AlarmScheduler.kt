@@ -33,6 +33,7 @@ class AlarmScheduler(private val context: Context) {
         const val ACTION_PRIMARY = "com.lzu.vvsignin.ACTION_SIGNIN_PRIMARY"
         const val ACTION_FALLBACK = "com.lzu.vvsignin.ACTION_SIGNIN_FALLBACK"
         const val ACTION_RETRY = "com.lzu.vvsignin.ACTION_SIGNIN_RETRY"
+        const val ACTION_UPCOMING = "com.lzu.vvsignin.ACTION_SIGNIN_UPCOMING"
         const val ACTION_CAS_KEEPALIVE = "com.lzu.vvsignin.ACTION_CAS_KEEPALIVE"
         const val EXTRA_TRIGGER_KIND = "trigger_kind"
         const val EXTRA_RETRY_ATTEMPT = "retry_attempt"
@@ -41,15 +42,26 @@ class AlarmScheduler(private val context: Context) {
         private const val REQ_FALLBACK = 3002
         private const val REQ_RETRY = 3003
         private const val REQ_CAS_KEEPALIVE = 3004
+        private const val REQ_UPCOMING = 3005
         private const val REQ_SHOW_APP = 3009
         const val CAS_KEEPALIVE_INTERVAL_MINUTES = 55L
+        const val UPCOMING_OFFSET_MS = 90_000L
 
         private const val WORK_UNIQUE_FALLBACK = "weiwei_daily_fallback_work"
+        private const val WORK_UNIQUE_UPCOMING = "weiwei_upcoming_window_work"
         private const val WORK_UNIQUE_DAILY_MAINT = "weiwei_daily_maintenance_work"
         private const val WORK_UNIQUE_SESSION_KEEPALIVE = "weiwei_cas_session_keepalive_work"
         private const val FALLBACK_OFFSET_MINUTES = 15
         private const val WORK_FALLBACK_OFFSET_MINUTES = 17
         val RETRY_DELAY_MINUTES = intArrayOf(3, 6, 10)
+
+        /** 发现今日晚点名未到时段（如 21:30 开签）时，计算自动顺延到开签后 90 秒的精准补签时刻 */
+        fun computeUpcomingTriggerAtMillis(beginAtMillis: Long, nowMillis: Long): Long? {
+            if (beginAtMillis <= nowMillis) return null
+            // 仅顺延 6 小时以内的当日待签时段，避免异常数据误排
+            if (beginAtMillis - nowMillis > 6L * 3600_000L) return null
+            return beginAtMillis + UPCOMING_OFFSET_MS
+        }
 
         /** 纯函数计算距离下一次自动打卡的剩余毫秒数（纯 JVM 可单测） */
         fun computeCountdownMillis(hour: Int, minute: Int, nowMillis: Long): Long {
@@ -215,12 +227,42 @@ class AlarmScheduler(private val context: Context) {
         return true
     }
 
+    fun scheduleUpcomingWindow(beginAtMillis: Long): Boolean {
+        val now = System.currentTimeMillis()
+        val triggerAt = computeUpcomingTriggerAtMillis(beginAtMillis, now) ?: return false
+        scheduleExact(
+            triggerAtMillis = triggerAt,
+            pendingIntent = buildAlarmPendingIntent(
+                action = ACTION_UPCOMING,
+                requestCode = REQ_UPCOMING,
+                triggerKind = "开签时段顺延补签",
+                retryAttempt = 0,
+            ),
+        )
+        val delayMs = (triggerAt - now + 120_000L).coerceAtLeast(30_000L)
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val workRequest = OneTimeWorkRequestBuilder<FallbackCheckWorker>()
+            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            WORK_UNIQUE_UPCOMING,
+            ExistingWorkPolicy.REPLACE,
+            workRequest,
+        )
+        return true
+    }
+
     fun cancelAll() {
         alarmManager.cancel(buildAlarmPendingIntent(ACTION_PRIMARY, REQ_PRIMARY, "定时闹钟", 0))
         alarmManager.cancel(buildAlarmPendingIntent(ACTION_FALLBACK, REQ_FALLBACK, "兜底闹钟", 0))
         alarmManager.cancel(buildAlarmPendingIntent(ACTION_RETRY, REQ_RETRY, "失败重试", 1))
+        alarmManager.cancel(buildAlarmPendingIntent(ACTION_UPCOMING, REQ_UPCOMING, "开签时段顺延补签", 0))
         cancelCasKeepAlive()
         WorkManager.getInstance(context).cancelUniqueWork(WORK_UNIQUE_FALLBACK)
+        WorkManager.getInstance(context).cancelUniqueWork(WORK_UNIQUE_UPCOMING)
         runCatching { context.stopService(Intent(context, KeepAliveService::class.java)) }
     }
 
@@ -274,12 +316,13 @@ class AlarmScheduler(private val context: Context) {
     private fun nextOccurrenceMillis(hour: Int, minute: Int, nowMillis: Long): Long {
         val cal = Calendar.getInstance().apply {
             timeInMillis = nowMillis
-            set(Calendar.HOUR_OF_DAY, hour)
-            set(Calendar.MINUTE, minute)
+            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        if (cal.timeInMillis <= nowMillis + 5_000L) {
+        // 与前端倒计时保持完全一致的 1 秒边界，避免到点前 2~5 秒同步调度时误跳至次日
+        if (cal.timeInMillis <= nowMillis + 1_000L) {
             cal.add(Calendar.DAY_OF_YEAR, 1)
         }
         return cal.timeInMillis

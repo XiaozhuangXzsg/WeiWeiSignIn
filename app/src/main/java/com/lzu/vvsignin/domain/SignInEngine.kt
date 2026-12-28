@@ -47,7 +47,10 @@ sealed interface SignRunOutcome {
         override val shouldRetryLater = false
     }
 
-    data class NoActiveTask(val reason: String) : SignRunOutcome {
+    data class NoActiveTask(
+        val reason: String,
+        val upcomingBeginAtMillis: Long? = null,
+    ) : SignRunOutcome {
         override val status = SignLogStatus.NO_ACTIVE_TASK
         override val title = "当前无进行中的签到任务"
         override val summary = reason
@@ -122,6 +125,8 @@ data class BatchSignReport(
 ) {
     val totalProcessed: Int get() = items.size
     val anyRetryable: Boolean get() = items.any { it.outcome.shouldRetryLater }
+    val earliestUpcomingBeginAtMillis: Long?
+        get() = items.mapNotNull { (it.outcome as? SignRunOutcome.NoActiveTask)?.upcomingBeginAtMillis }.minOrNull()
     val hasAlert: Boolean
         get() = items.any {
             it.outcome.status == SignLogStatus.MANUAL_REQUIRED ||
@@ -410,12 +415,13 @@ class SignInEngine(
                         SignRunOutcome.AlreadySigned(signed.map { it.taskName })
                     } else {
                         val upcoming = tasks.filter { it.category == FdmCategory.UNSIGNED }
+                        val nextBegin = upcoming.mapNotNull { it.beginTimeMillis }.filter { it > now }.minOrNull()
                         val msg = if (upcoming.isNotEmpty()) {
                             "今日有待签任务，但当前未到时段（${upcoming.first().timeRange}）"
                         } else {
                             "今日暂无晚点名查寝任务"
                         }
-                        SignRunOutcome.NoActiveTask(msg)
+                        SignRunOutcome.NoActiveTask(msg, upcomingBeginAtMillis = nextBegin)
                     }
                 }
 
